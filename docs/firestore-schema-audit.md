@@ -135,3 +135,12 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - The 1.2-second autosave, explicit save, URL normalization and validation remain. Empty, credential-bearing and unsupported-protocol drafts do not write. Edits made during saves, including reverts, are queued; focus refreshes update clean destinations without replacing unsaved drafts.
 - Workspace/custom-link navigation uses the router with the product ID intact. This migrated route is excluded from legacy-editor invalidation. Changing products resets local editor state and cancels the old pending debounce timer.
 - Only the existing `products.customLink` field is written. No schema, rules, collection, public redirect/password behavior, or translation changes are introduced.
+
+
+## Upload Files query migration (2026-12-03)
+
+- Upload Files reuses the authenticated product query and adds per-product/per-slot Storage metadata queries for `documents/{productId}/file1`, `file2` and `file3`. Missing objects resolve as missing; other metadata failures remain query errors, preserving any previously known metadata and exposing Retry. Focus refreshes use the existing 30-second freshness policy.
+- Filename drafts stay local, merge only untouched fields on refresh, and retain edits made during saves. Rename, automatic upload naming and removal writes are serialized within the editor and use the shared typed product mutation/cache updates. Upload completion cancels pending metadata reads before caching the returned metadata; failed/cancelled uploads do not publish new metadata.
+- Removal still deletes Storage first and clears the filename second. Successful Storage deletion updates the metadata cache even if the subsequent Firestore write fails, with an explicit retry path. A metadata/network failure alone is never treated as proof of deletion.
+- Workspace/upload-files navigation now preserves the query cache through router navigation. The migrated route is excluded from legacy-editor invalidation. The shared `FileUploadField` and `useResumableFileUpload` remain in use, including PDF validation, 10 MB limit, progress, cancellation, retry and replacement.
+- Only existing `filename1`, `filename2` and `filename3` fields are written. No collection, schema, rules, Storage path, public routing/password or translation changes are introduced.
