@@ -93,3 +93,21 @@ it('restarts an unfinished dashboard load after activation instead of leaving it
     expect(view.result.current.data?.[0].activated).toBe(true);
     expect(getUserProfile).toHaveBeenCalledTimes(2);
 });
+
+
+it('prevents a focus refresh started during a write from replacing the successful save', async () => {
+    client.setQueryData(deviceKeys.product('p1'), product);
+    let finishWrite!: () => void;
+    let finishRead!: (value: typeof product) => void;
+    (updateProduct as jest.Mock).mockImplementationOnce(() => new Promise<void>((resolve) => {finishWrite = resolve;}));
+    (getProduct as jest.Mock).mockImplementationOnce(() => new Promise((resolve) => {finishRead = resolve;}));
+    const view = renderHook(useUpdateManagedProduct, {wrapper});
+    let write!: Promise<void>;
+    act(() => {write = view.result.current.mutateAsync({id: 'p1', changes: {name: 'Saved'}});});
+    await waitFor(() => expect(updateProduct).toHaveBeenCalledTimes(1));
+    const read = client.fetchQuery({...productOptions('p1'), staleTime: 0}).catch(() => undefined);
+    await act(async () => {finishWrite(); await write;});
+    finishRead(product);
+    await read;
+    expect(client.getQueryData(deviceKeys.product('p1'))).toEqual({...product, name: 'Saved'});
+});

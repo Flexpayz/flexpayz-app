@@ -1,19 +1,21 @@
-import {ChangeEvent, FormEvent, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState} from "react";
-import {Box, CircularProgress, TextField} from "@mui/material";
+import {useManagedProduct, useUpdateManagedProduct} from "../query/devices";
+import {useBusinessCardDraft} from "../query/useBusinessCardDraft";
+import {Link} from "react-router-dom";
+import {createContext, ChangeEvent, FormEvent, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState} from "react";
+import {Alert, Box, CircularProgress, TextField} from "@mui/material";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import DescriptionRoundedIcon from "@mui/icons-material/DescriptionRounded";
 import {getDownloadURL, ref, uploadBytes} from "firebase/storage";
-import {useNavigate} from "react-router";
+import {useLocation, useNavigate} from "react-router";
 import {storage} from "../App";
 import {
     calculateBusinessCardCompletion,
     isValidEmail,
     isValidUrlDraft,
-    normalizeBusinessCardProduct,
     serializeBusinessCardUpdate
 } from "../business-card";
-import {defaultProduct, Product} from "../control-state";
+import {Product} from "../control-state";
 import {ManageProductContext} from "../contexts";
 import {PageShell, FlexPayzLogo, AppButton, BackButton, LoadingPanel} from "./design-system";
 import {Asset, DB_STORAGE} from "./baby-journal-settings";
@@ -25,12 +27,13 @@ import InstagramIcon from "../assets/social/instagram.svg?react";
 import TikTokIcon from "../assets/social/tiktok.svg?react";
 import YouTubeIcon from "../assets/social/youtube.svg?react";
 import "../Pages/manager.css";
-import {getProduct, updateProduct} from "../firestore/repositories/products";
 
 import {createBusinessCardSaveTrace} from "../business-card-save-diagnostics";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "failed";
 type UploadState = "idle" | "uploading" | "ready" | "failed";
+
+const BusinessCardDraftSaveContext = createContext<(saved: Partial<Product>) => void>(() => undefined);
 
 const TEXT_AUTOSAVE_DELAY = 1200;
 const ABOUT_LIMIT = 260;
@@ -70,52 +73,33 @@ const TEXT_FIELDS: (keyof Product)[] = [
 ];
 
 export function BusinessSettingsWrapper() {
-    const productId = getProductIdFromURL();
-    const [productState, setProductState] = useState<Product>(defaultProduct);
-    const [status, setStatus] = useState<"loading" | "ready" | "not-found" | "error">("loading");
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    const query = useManagedProduct(productId);
+    if (!productId || query.data === null) return <BusinessCardEditorState state="not-found"/>;
+    if (!query.data) return <BusinessCardEditorState state={query.isError ? "error" : "loading"} onRetry={() => {void query.refetch();}}/>;
+    return <BusinessCardDraftProvider key={productId} product={query.data}>
+        {query.isError && <Alert severity="error">Could not refresh your business card. Your draft is still here.
+            <AppButton onClick={() => {void query.refetch();}}>Retry</AppButton>
+        </Alert>}
+        <BusinessSettings/>
+    </BusinessCardDraftProvider>;
+}
 
-    useEffect(() => {
-        let active = true;
-
-        async function loadProduct() {
-            if (!productId) {
-                setStatus("not-found");
-                return;
-            }
-
-            try {
-                const product = await getProduct(productId);
-                if (!active) return;
-                if (!product) {
-                    setStatus("not-found");
-                    return;
-                }
-                setProductState(normalizeBusinessCardProduct(product));
-                setStatus("ready");
-            } catch {
-                if (active) setStatus("error");
-            }
-        }
-
-        loadProduct();
-
-        return () => {
-            active = false;
-        };
-    }, [productId]);
-
-    return (
-        <ManageProductContext.Provider value={{productState, setProductState, invalidFields: new Map()}}>
-            {status === "ready" ? <BusinessSettings/> : <BusinessCardEditorState state={status}/>}
-        </ManageProductContext.Provider>
-    );
+function BusinessCardDraftProvider({product, children}: {product: Product; children: ReactNode}) {
+    const [productState, setProductState, acknowledgeSaved] = useBusinessCardDraft(product);
+    return <ManageProductContext.Provider value={{productState, setProductState, invalidFields: new Map()}}>
+        <BusinessCardDraftSaveContext.Provider value={acknowledgeSaved}>{children}</BusinessCardDraftSaveContext.Provider>
+    </ManageProductContext.Provider>;
 }
 
 export function BusinessSettings() {
     const navigate = useNavigate();
     const productId = getProductIdFromURL();
     const {productState, setProductState} = useContext(ManageProductContext);
+    const acknowledgeSaved = useContext(BusinessCardDraftSaveContext);
     const saveBusinessCardData = useSaveBusinessCardData();
+    const {mutateAsync: saveProduct} = useUpdateManagedProduct();
     const [profileImageURL, setProfileImageURL] = useState("");
     const [logoImageURL, setLogoImageURL] = useState(productState.logo || "");
     const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -131,19 +115,28 @@ export function BusinessSettings() {
         website2: Boolean(productState.website2),
     });
     const autosaveTimer = useRef<number | undefined>();
-    const lastSavedPayload = useRef(JSON.stringify(serializeBusinessCardUpdate(productState)));
-    const isAutosaving = useRef(false);
+    const saving = useRef(false);
+    const editRevision = useRef(0);
+    const profileImageRevision = useRef(0);
+    const logoImageRevision = useRef(0);
 
     useEffect(() => {
         if (!productId) return;
+        let active = true;
+        const initialProfileRevision = profileImageRevision.current;
+        const initialLogoRevision = logoImageRevision.current;
         const imageRef = ref(storage, `images/${productId}`);
-        getDownloadURL(imageRef).then(setProfileImageURL).catch(() => undefined);
+        getDownloadURL(imageRef).then((url) => {
+            if (active && profileImageRevision.current === initialProfileRevision) setProfileImageURL(url);
+        }).catch(() => undefined);
         const logoRef = ref(storage, `images/logo-${productId}`);
         getDownloadURL(logoRef).then((url) => {
+            if (!active || logoImageRevision.current !== initialLogoRevision) return;
             setLogoImageURL(url);
             setProductState((prev: Product) => ({...prev, logo: url}));
             setLogoUploadState("ready");
         }).catch(() => undefined);
+        return () => {active = false;};
     }, [productId, setProductState]);
 
     const completion = useMemo(
@@ -154,6 +147,8 @@ export function BusinessSettings() {
     const updateField = useCallback((field: keyof Product, value: string | boolean) => {
         setProductState((prev: Product) => ({...prev, [field]: value}));
         if (TEXT_FIELDS.includes(field)) {
+            editRevision.current += 1;
+            if (saving.current) return;
             setSaveState("dirty");
             setSaveMessage("Unsaved changes");
         }
@@ -172,11 +167,13 @@ export function BusinessSettings() {
     );
 
     const updateProfileImage = useCallback((assets: Asset[]) => {
+        profileImageRevision.current += 1;
         const nextImage = assets[0]?.url || "";
         setProfileImageURL(nextImage);
     }, []);
 
     const updateCompanyLogo = useCallback((assets: Asset[]) => {
+        logoImageRevision.current += 1;
         const nextLogo = assets[0]?.url || "";
         setLogoImageURL(nextLogo);
         setLogoUploadState(nextLogo ? "ready" : "idle");
@@ -184,37 +181,37 @@ export function BusinessSettings() {
     }, [updateField]);
 
     useEffect(() => {
-        if (saveState !== "dirty" || isAutosaving.current || Object.keys(validation).length > 0 || !productId) return;
+        if (saveState !== "dirty" || saving.current || cvUploadState === "uploading" || Object.keys(validation).length > 0 || !productId) return;
 
         window.clearTimeout(autosaveTimer.current);
         autosaveTimer.current = window.setTimeout(async () => {
-            const payload = JSON.stringify(serializeBusinessCardUpdate(productState));
-            if (payload === lastSavedPayload.current) return;
-
-            isAutosaving.current = true;
+            const revision = editRevision.current;
+            saving.current = true;
             setSaveState("saving");
             setSaveMessage("Autosaving");
             try {
                 const update = serializeBusinessCardUpdate(productState);
                 await createBusinessCardSaveTrace("autosave", productId, update).run(
-                    "firestore-update", () => updateProduct(productId, update)
+                    "firestore-update", () => saveProduct({id: productId, changes: update})
                 );
-                lastSavedPayload.current = payload;
-                setSaveState("saved");
-                setSaveMessage("Autosaved just now");
+                acknowledgeSaved(update);
+                const hasNewEdits = editRevision.current !== revision;
+                setSaveState(hasNewEdits ? "dirty" : "saved");
+                setSaveMessage(hasNewEdits ? "Unsaved changes" : "Autosaved just now");
             } catch {
                 setSaveState("failed");
                 setSaveMessage("Autosave failed. Your draft is still here.");
             } finally {
-                isAutosaving.current = false;
+                saving.current = false;
             }
         }, TEXT_AUTOSAVE_DELAY);
 
         return () => window.clearTimeout(autosaveTimer.current);
-    }, [productId, productState, saveState, validation]);
+    }, [productId, productState, saveState, validation, saveProduct, cvUploadState, acknowledgeSaved]);
 
     const saveChanges = async (event?: FormEvent) => {
         event?.preventDefault();
+        if (saving.current || cvUploadState === "uploading") return;
         const nextErrors = validateBusinessCard(productState);
         setErrors(nextErrors);
         if (Object.keys(nextErrors).length > 0) {
@@ -224,22 +221,27 @@ export function BusinessSettings() {
         }
 
         window.clearTimeout(autosaveTimer.current);
+        saving.current = true;
+        const revision = editRevision.current;
         setSaveState("saving");
         setSaveMessage("Saving changes");
         try {
             await saveBusinessCardData();
-            lastSavedPayload.current = JSON.stringify(serializeBusinessCardUpdate(productState));
-            setSaveState("saved");
-            setSaveMessage("Changes saved");
+            acknowledgeSaved(serializeBusinessCardUpdate(productState));
+            const hasNewEdits = editRevision.current !== revision;
+            setSaveState(hasNewEdits ? "dirty" : "saved");
+            setSaveMessage(hasNewEdits ? "Unsaved changes" : "Changes saved");
         } catch {
             setSaveState("failed");
             setSaveMessage("Save failed. Your draft is still here.");
+        } finally {
+            saving.current = false;
         }
     };
 
     const uploadCV = async (event: ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
-        if (!file || !productId) return;
+        if (!file || !productId || saving.current || cvUploadState === "uploading") return;
         if (file.type !== "application/pdf") {
             setCvUploadState("failed");
             return;
@@ -249,7 +251,7 @@ export function BusinessSettings() {
         try {
             const cvRef = ref(storage, `documents/${productId}/CV`);
             await uploadBytes(cvRef, file);
-            await updateProduct(productId, {cv: true, businessFile: file.name});
+            await saveProduct({id: productId, changes: {cv: true, businessFile: file.name}});
             updateField("cv", true);
             updateField("businessFile", file.name);
             setCvUploadState("ready");
@@ -267,10 +269,10 @@ export function BusinessSettings() {
                     <p className="workspace-sidebar-kicker">{productState.name || "FlexPayz product"}</p>
                     <h2>Business Card</h2>
                     <nav>
-                        <a href="/manage-device">Overview</a>
-                        <a href="/manage-device?tab=content">Content</a>
+                        <Link to={`/manage-device?product_id=${productId}`}>Overview</Link>
+                        <Link to={`/manage-device?product_id=${productId}&tab=content`}>Content</Link>
                         <a className="is-active" href="#business-card-editor">Business Card <ArrowForwardRoundedIcon fontSize="small"/></a>
-                        <a href="/manage-device?tab=settings">Settings</a>
+                        <Link to={`/manage-device?product_id=${productId}&tab=settings`}>Settings</Link>
                     </nav>
                     <div className="business-editor-completion">
                         <span>Completion</span>
@@ -387,7 +389,7 @@ export function BusinessSettings() {
 
                         <EditorSection number="05" eyebrow="DOCUMENT" title="Share a useful file">
                             <label className={`business-document-upload ${cvUploadState}`}>
-                                <input type="file" accept="application/pdf,.pdf" onChange={uploadCV}/>
+                                <input type="file" accept="application/pdf,.pdf" onChange={uploadCV} disabled={saveState === "saving" || cvUploadState === "uploading"}/>
                                 <DescriptionRoundedIcon/>
                                 <strong>{productState.businessFile || "Add CV or profile PDF"}</strong>
                                 <small>{cvUploadState === "uploading" ? "Uploading PDF" : cvUploadState === "failed" ? "PDF upload failed. Try again." : productState.cv ? "Ready · Replace" : "PDF only"}</small>
@@ -396,7 +398,7 @@ export function BusinessSettings() {
 
                         <div className="business-save-bar" aria-live="polite">
                             <span>{saveMessage}</span>
-                            <AppButton type="submit" variant="contained" disabled={saveState === "saving"} endIcon={saveState === "saving" ? <CircularProgress size={18} color="inherit"/> : <ArrowForwardRoundedIcon/>}>
+                            <AppButton type="submit" variant="contained" disabled={saveState === "saving" || cvUploadState === "uploading"} endIcon={saveState === "saving" ? <CircularProgress size={18} color="inherit"/> : <ArrowForwardRoundedIcon/>}>
                                 Save changes
                             </AppButton>
                         </div>
@@ -407,7 +409,7 @@ export function BusinessSettings() {
     );
 }
 
-function BusinessCardEditorState({state}: {state: "loading" | "not-found" | "error"}) {
+function BusinessCardEditorState({state, onRetry}: {state: "loading" | "not-found" | "error"; onRetry?: () => void}) {
     return (
         <PageShell bleed className="business-editor-shell">
             <div className="business-editor-state" role={state === "loading" ? undefined : "alert"}>
@@ -418,6 +420,7 @@ function BusinessCardEditorState({state}: {state: "loading" | "not-found" | "err
                         <FlexPayzLogo/>
                         <h1>{state === "not-found" ? "Device not found" : "Business Card unavailable"}</h1>
                         <p>Return to My Devices and try again.</p>
+                        {state === "error" && <AppButton onClick={onRetry}>Retry</AppButton>}
                     </>
                 )}
             </div>

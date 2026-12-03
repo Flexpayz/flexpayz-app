@@ -119,3 +119,11 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Queries stay fresh for 30 seconds; inactive entries expire after five minutes. Window focus, reconnection and stale remounts refresh stale queries. Automatic retries are disabled; failed background refreshes retain existing content and expose Retry.
 - Workspace writes update cached products and device lists only after repository success. Activation still rechecks the product directly and preserves the existing two-write sequence; only a fully successful activation is added to the cache. Reset invalidates product/list queries. Entering an unmigrated editor marks product/list caches stale so returning to management revalidates existing editor saves.
 - Form drafts remain local and are preserved across cache refreshes. This pilot adds no Firestore fields, collection/path changes, schema changes, rule changes, persistent offline cache or realtime subscriptions. Existing activation partial-write and public-password limitations remain unchanged.
+
+
+## Business card query migration (2026-12-03)
+
+- The business card editor reuses the authenticated product query and updates the shared product/device-list caches after autosave, manual Firestore save and existing CV metadata writes. Manual vCard generation/upload and diagnostic stages remain in their original order; a later Storage failure does not roll back a successful Firestore cache update.
+- Draft fields stay local. Focus/reconnection refreshes merge untouched fields while preserving fields changed since the previous server snapshot. Edits made during an in-flight save schedule the next autosave; PDF upload metadata is integrated before text autosave resumes.
+- Business card navigation now uses the router with the product ID intact, preserving the in-memory cache between workspace and editor. The legacy-editor invalidation bridge excludes this migrated route.
+- Collection names, schemas, payload fields, public rendering, Storage paths and upload validation are unchanged. Existing image/PDF upload controls are retained; this task changes their cache coordination, not their UI or Storage contract.

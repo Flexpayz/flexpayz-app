@@ -327,6 +327,7 @@ function DeviceOverview({
     visibleSections: any[];
     publicMode: string;
 }) {
+    const navigate = useNavigate();
     const visibleDefinitions = visibleSections.map(getSectionById).filter(Boolean) as PublicSectionDefinition[];
     const singleSection = visibleDefinitions[0];
     const previewUrl = `/show-product?product_id=${encodeURIComponent(productId)}&from=manage-device`;
@@ -359,7 +360,7 @@ function DeviceOverview({
                             <SectionSummaryCard section={singleSection} editable productId={productId}/>
                         </Box>
                         <Stack direction={{xs: 'column', md: 'row'}} className="workspace-actions">
-                            <AppButton variant="contained" className="workspace-primary-button" onClick={() => openEditor(singleSection, productId)}>
+                            <AppButton variant="contained" className="workspace-primary-button" onClick={() => openEditor(singleSection, productId, navigate)}>
                                 Edit {singleSection.shortTitle}
                             </AppButton>
                         </Stack>
@@ -470,6 +471,7 @@ function SectionGroup({
     visibleSections: any[];
     productId: string;
 }) {
+    const navigate = useNavigate();
     if (sections.length === 0) return null;
 
     return (
@@ -486,7 +488,7 @@ function SectionGroup({
                                 {visibleSections.includes(section.id) ? 'Visible' : 'Not visible'}
                             </small>
                         </Box>
-                        <AppButton variant="outlined" className="workspace-secondary-button" onClick={() => openEditor(section, productId)}>
+                        <AppButton variant="outlined" className="workspace-secondary-button" onClick={() => openEditor(section, productId, navigate)}>
                             Edit
                         </AppButton>
                     </Surface>
@@ -1066,7 +1068,8 @@ function PublicCardHeader({title, meta}: {title: string; meta: string}) {
 }
 
 function SectionSummaryCard({section, editable, productId}: {section: PublicSectionDefinition; editable?: boolean; productId: string}) {
-    const editSection = () => openEditor(section, productId);
+    const navigate = useNavigate();
+    const editSection = () => openEditor(section, productId, navigate);
 
     return (
         <button
@@ -1174,8 +1177,10 @@ function getInitialTab(): WorkspaceTab {
     return 'overview';
 }
 
-function openEditor(section: PublicSectionDefinition, productId: string) {
-    window.location.assign(`/manage-device/${section.route}?product_id=${productId}`);
+function openEditor(section: PublicSectionDefinition, productId: string, navigate: ReturnType<typeof useNavigate>) {
+    const path = `/manage-device/${section.route}?product_id=${encodeURIComponent(productId)}`;
+    if (section.id === Preview.BUSINESS_CARD) navigate(path);
+    else window.location.assign(path);
 }
 
 function getProductType(product: Product) {
