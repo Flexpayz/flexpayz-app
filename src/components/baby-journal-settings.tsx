@@ -1,9 +1,7 @@
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from "react";
-import type {ReactNode} from "react";
+import type {ReactNode, Dispatch, SetStateAction} from "react";
 import {notify} from "../Pages/login-page";
-import {getProductIdFromURL} from "../utils";
-import {LoadingScreenContext} from "./loading-sreen";
-import {Dialog, DialogActions, DialogContent, DialogTitle} from "@mui/material";
+import {Alert, Dialog, DialogActions, DialogContent, DialogTitle} from "@mui/material";
 import {
     defaultMultipleInvestigations,
     InvestigationHandler,
@@ -12,9 +10,9 @@ import {
     MultipleSleepScheduleHandler,
     useCreateMultipleSleepScheduleHandler
 } from "./adult-journal-settings";
-import {useNavigate} from "react-router";
+import {useLocation, useNavigate} from "react-router";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
-import {BackButton, FlexPayzLogo, LoadingPanel} from "./design-system";
+import {AppButton, BackButton, FlexPayzLogo, LoadingPanel} from "./design-system";
 import {ProfileUpload} from "./profile-upload";
 import {JournalFileUpload} from "./journal-file-upload";
 import {
@@ -22,7 +20,6 @@ import {
     babyMilestones,
     buildBabyJournalUpdate,
     deriveBabyAgeLabel,
-    emptyBabyJournalInformation,
     formatJournalDate,
     getBabyJournalCompletion,
     getDatedMilestones,
@@ -32,7 +29,8 @@ import {
     sortJournalDateKeysNewestFirst,
 } from "../baby-journal";
 import {DB_COLLECTIONS} from "../firestore/collections";
-import {getBabyJournal, updateBabyJournal} from "../firestore/repositories/journals";
+import {useQuery} from "@tanstack/react-query";
+import {applyBabyJournalUpdates, babyJournalOptions, useUpdateBabyJournal} from "../query/babyJournal";
 
 // import {InvestigationsJournalSegment} from "./investigations-journal-segment";
 
@@ -179,15 +177,22 @@ interface useBabyJournalEditInterface {
 }
 
 export function BabyJournalSettings() {
-    const [isLoading, setIsLoading] = useState(false)
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    const query = useQuery(babyJournalOptions(productId));
     return <div className="baby-journal-editor-shell">
-        <LoadingScreenContext.Provider value={{isLoading, setIsLoading}}>
-            <BabyJournalStateContextProvider>
-                {isLoading && <BabyJournalEditorLoading/>}
-                {!isLoading && <BabyJournalWorkspace/>}
+        {!productId ? <Alert severity="error">Device not found</Alert> : !query.data ? (
+            query.isError ? <Alert severity="error">Baby Journal unavailable. <AppButton onClick={() => {void query.refetch();}}>Retry</AppButton></Alert>
+                : <BabyJournalEditorLoading/>
+        ) : <>
+            {query.isError && <Alert severity="error">Could not refresh the journal. Your changes are still here.
+                <AppButton onClick={() => {void query.refetch();}}>Retry</AppButton>
+            </Alert>}
+            <BabyJournalStateContextProvider key={productId} journal={query.data}>
+                <BabyJournalWorkspace productId={productId}/>
             </BabyJournalStateContextProvider>
-        </LoadingScreenContext.Provider>
-    </div>
+        </>}
+    </div>;
 }
 
 const defaultInvestigation: Investigation = {
@@ -253,33 +258,31 @@ export const defaultInformation: BabyJournalInformation = {
 
 interface UseBabyJournalInformationValue {
     babyJournalState: BabyJournalInformation,
-    setBabyJournalState: any,
+    setBabyJournalState: Dispatch<SetStateAction<BabyJournalInformation>>,
     originalBabyJournalState: BabyJournalInformation,
-    setOriginalBabyJournalState: any,
+    setOriginalBabyJournalState: Dispatch<SetStateAction<BabyJournalInformation>>,
+    setRefreshPaused: Dispatch<SetStateAction<boolean>>,
 }
 
-export function useBabyJournalInformation(): UseBabyJournalInformationValue {
-
-    const [babyJournalState, setBabyJournalState] = useState<BabyJournalInformation>(emptyBabyJournalInformation)
-    const [originalBabyJournalState, setOriginalBabyJournalState] = useState<BabyJournalInformation>(emptyBabyJournalInformation)
-    const {setIsLoading} = useContext(LoadingScreenContext)
-
+export function useBabyJournalInformation(journal: BabyJournalInformation): UseBabyJournalInformationValue {
+    const [state, setState] = useState({draft: journal, baseline: journal});
+    const [refreshPaused, setRefreshPaused] = useState(false);
+    const setBabyJournalState = useCallback<Dispatch<SetStateAction<BabyJournalInformation>>>((update) => {
+        setState((previous) => ({...previous, draft: typeof update === "function" ? update(previous.draft) : update}));
+    }, []);
+    const setOriginalBabyJournalState = useCallback<Dispatch<SetStateAction<BabyJournalInformation>>>((update) => {
+        setState((previous) => ({...previous, baseline: typeof update === "function" ? update(previous.baseline) : update}));
+    }, []);
     useEffect(() => {
-            (async () => {
-                setIsLoading(true)
-                const urlParams = new URLSearchParams(window.location.search)
-                const productId = urlParams.get('product_id')
-                if (productId) {
-                    const normalized = await getBabyJournal(productId)
-                    setBabyJournalState(normalized)
-                    setOriginalBabyJournalState(normalized)
-                }
-                setIsLoading(false)
-            })()
-            // notify(`Don't forget to save after changes`)
-        }, [setIsLoading]
-    );
-    return {babyJournalState, setBabyJournalState, originalBabyJournalState, setOriginalBabyJournalState}
+        // Freeze refresh merging during writes so even a revert to the pre-save
+        // value remains a local edit until the submitted snapshot is acknowledged.
+        if (refreshPaused) return;
+        setState((previous) => ({
+            draft: applyBabyJournalUpdates(journal, buildBabyJournalUpdate(previous.draft, previous.baseline)),
+            baseline: journal,
+        }));
+    }, [journal, refreshPaused]);
+    return {babyJournalState: state.draft, setBabyJournalState, originalBabyJournalState: state.baseline, setOriginalBabyJournalState, setRefreshPaused};
 }
 
 type BabyJournalEditorTab = "home" | "health";
@@ -293,10 +296,11 @@ function BabyJournalEditorLoading() {
     );
 }
 
-function BabyJournalWorkspace() {
+function BabyJournalWorkspace({productId}: {productId: string}) {
     const navigate = useNavigate();
-    const productId = getProductIdFromURL();
-    const {babyJournalState, setBabyJournalState, originalBabyJournalState, setOriginalBabyJournalState} = useContext(BabyJournalStateContext);
+    const {mutateAsync: saveBabyJournal} = useUpdateBabyJournal();
+    const saving = useRef(false);
+    const {babyJournalState, setBabyJournalState, originalBabyJournalState, setOriginalBabyJournalState, setRefreshPaused} = useContext(BabyJournalStateContext);
     const [activeTab, setActiveTab] = useState<BabyJournalEditorTab>("home");
     const [saveState, setSaveState] = useState<BabyJournalSaveState>("clean");
     const [saveMessage, setSaveMessage] = useState("No unsaved changes");
@@ -347,18 +351,20 @@ function BabyJournalWorkspace() {
     };
 
     const saveJournal = async () => {
-        if (!productId || saveState === "saving") return;
+        if (!productId || saving.current) return;
         const updates = buildBabyJournalUpdate(babyJournalState, originalBabyJournalState);
         if (Object.keys(updates).length === 0) {
             setSaveState("clean");
             setSaveMessage("No changes to save");
             return;
         }
+        saving.current = true;
+        setRefreshPaused(true);
         setSaveState("saving");
         setSaveMessage("Saving journal…");
         try {
-            await updateBabyJournal(productId, updates);
-            setOriginalBabyJournalState(babyJournalState);
+            await saveBabyJournal({id: productId, changes: updates});
+            setOriginalBabyJournalState((previous) => applyBabyJournalUpdates(previous, updates));
             setSaveState("saved");
             setSaveMessage("Changes saved");
             notify("Baby Journal saved");
@@ -366,6 +372,9 @@ function BabyJournalWorkspace() {
             setSaveState("failed");
             setSaveMessage("Save failed. Your changes are still here.");
             notify("Baby Journal could not be saved");
+        } finally {
+            saving.current = false;
+            setRefreshPaused(false);
         }
     };
 
@@ -1128,6 +1137,7 @@ function useBabyJournalEdit(): useBabyJournalEditInterface {
 
 export const BabyJournalEditContext = createContext<useBabyJournalEditInterface | null>(null)
 export const BabyJournalStateContext = createContext<UseBabyJournalInformationValue>({
+    setRefreshPaused: () => {},
     babyJournalState: defaultInformation,
     setBabyJournalState: () => {
     },
@@ -1136,8 +1146,8 @@ export const BabyJournalStateContext = createContext<UseBabyJournalInformationVa
     },
 })
 
-export function BabyJournalStateContextProvider({children}: any) {
-    const value = useBabyJournalInformation()
+export function BabyJournalStateContextProvider({children, journal}: {children: ReactNode; journal: BabyJournalInformation}) {
+    const value = useBabyJournalInformation(journal)
     if (!value) return null
     return <BabyJournalStateContext.Provider value={value}>
         {children}
