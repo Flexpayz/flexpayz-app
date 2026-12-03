@@ -72,6 +72,7 @@ function renderWorkspace(initialEntry = "/manage-device?product_id=p1", client =
                     <Route path="/manage-device/custom-link" element={<h1>Custom Link editor</h1>}/>
                     <Route path="/manage-device/upload-files" element={<h1>Upload Files editor</h1>}/>
                     <Route path="/manage-device/baby-journal" element={<h1>Baby Journal editor</h1>}/>
+                    <Route path="/manage-device/adult-journal" element={<h1>Adult Journal editor</h1>}/>
                 </Routes>
             </MemoryRouter>
         </FlexPayzThemeProvider></QueryClientProvider>
@@ -314,5 +315,15 @@ it('opens the baby journal editor through the router while retaining cached data
     await screen.findByRole('heading', {name: 'Overview'});
     fireEvent.click(screen.getAllByRole('button', {name: 'Edit Baby Journal'})[0]);
     expect(await screen.findByRole('heading', {name: 'Baby Journal editor'})).toBeInTheDocument();
+    expect(client.getQueryData(deviceKeys.product('p1'))).toEqual(expect.objectContaining({name: product.name}));
+});
+
+it('opens the adult journal editor through the router while retaining cached data', async () => {
+    const client = createDeviceQueryClient();
+    client.setQueryData(deviceKeys.product('p1'), normalizeProduct({...product, visibleSections: [Preview.ADULT_JOURNAL]}));
+    renderWorkspace('/manage-device?product_id=p1', client);
+    await screen.findByRole('heading', {name: 'Overview'});
+    fireEvent.click(screen.getAllByRole('button', {name: 'Edit Adult Journal'})[0]);
+    expect(await screen.findByRole('heading', {name: 'Adult Journal editor'})).toBeInTheDocument();
     expect(client.getQueryData(deviceKeys.product('p1'))).toEqual(expect.objectContaining({name: product.name}));
 });

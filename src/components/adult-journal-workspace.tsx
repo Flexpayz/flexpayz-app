@@ -1,13 +1,12 @@
 import {useEffect, useMemo, useRef, useState} from "react";
-import type {ReactNode} from "react";
-import {Dialog, DialogActions, DialogContent, DialogTitle} from "@mui/material";
+import type {ReactNode, SetStateAction} from "react";
+import {Alert, Dialog, DialogActions, DialogContent, DialogTitle} from "@mui/material";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import {
     buildAdultJournalUpdate,
     careSections,
     countInvestigationAssets,
     countInvestigationRecords,
-    emptyAdultJournalInformation,
     formatAdultDate,
     getAdultJournalCompletion,
     getLatestVitalSigns,
@@ -18,15 +17,15 @@ import {
     sortAdultDateKeysNewestFirst,
     type InvestigationField,
 } from "../adult-journal";
-import {getProductIdFromURL} from "../utils";
 import {notify} from "../Pages/login-page";
-import {BackButton, FlexPayzLogo, LoadingPanel} from "./design-system";
+import {AppButton, BackButton, FlexPayzLogo, LoadingPanel} from "./design-system";
 import {DB_STORAGE} from "./baby-journal-settings";
 import type {AdultJournalInformation, Consultation, FollowUp, Investigation, VitalSigns} from "./adult-journal-settings";
 import {ProfileUpload} from "./profile-upload";
 import {JournalFileUpload} from "./journal-file-upload";
-import {useNavigate} from "react-router";
-import {getAdultJournal, updateAdultJournal} from "../firestore/repositories/journals";
+import {useLocation, useNavigate} from "react-router";
+import {useQuery} from "@tanstack/react-query";
+import {adultJournalOptions, applyAdultJournalUpdates, useUpdateAdultJournal} from "../query/adultJournal";
 
 type AdultJournalEditorTab = "home" | "health" | "tests" | "care";
 type SaveState = "clean" | "dirty" | "saving" | "saved" | "failed";
@@ -77,10 +76,31 @@ const sectionLinks: Record<AdultJournalEditorTab, Array<{id: string; label: stri
 };
 
 export function AdultJournalWorkspace() {
-    const productId = getProductIdFromURL();
-    const [journal, setJournal] = useState<AdultJournalInformation>(emptyAdultJournalInformation);
-    const [originalJournal, setOriginalJournal] = useState<AdultJournalInformation>(emptyAdultJournalInformation);
-    const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    const query = useQuery(adultJournalOptions(productId));
+    if (!productId) return <Alert severity="error">Device not found</Alert>;
+    if (!query.data) return <div className="baby-journal-editor-shell"><div className="baby-journal-editor-state">
+        {query.isError ? <Alert severity="error">Adult Journal unavailable. <AppButton onClick={() => {void query.refetch();}}>Retry</AppButton></Alert>
+            : <LoadingPanel text="Loading adult journal workspace"/>}
+    </div></div>;
+    return <>
+        {query.isError && <Alert severity="error">Could not refresh the journal. Your changes are still here.
+            <AppButton onClick={() => {void query.refetch();}}>Retry</AppButton>
+        </Alert>}
+        <AdultJournalEditor key={productId} productId={productId} serverJournal={query.data}/>
+    </>;
+}
+
+function AdultJournalEditor({productId, serverJournal}: {productId: string; serverJournal: AdultJournalInformation}) {
+    const [state, setState] = useState({draft: serverJournal, baseline: serverJournal});
+    const journal = state.draft;
+    const originalJournal = state.baseline;
+    const setJournal = (update: SetStateAction<AdultJournalInformation>) => {
+        setState((previous) => ({...previous, draft: typeof update === "function" ? update(previous.draft) : update}));
+    };
+    const {mutateAsync: saveAdultJournal} = useUpdateAdultJournal();
+    const saving = useRef(false);
     const [activeTab, setActiveTab] = useState<AdultJournalEditorTab>("home");
     const [saveState, setSaveState] = useState<SaveState>("clean");
     const [saveMessage, setSaveMessage] = useState("No unsaved changes");
@@ -109,27 +129,13 @@ export function AdultJournalWorkspace() {
     const careCount = useMemo(() => careSections.reduce((count, [field]) => count + countInvestigationRecords(journal[field]), 0), [journal]);
 
     useEffect(() => {
-        let active = true;
-        async function loadJournal() {
-            if (!productId) {
-                setLoadState("error");
-                return;
-            }
-            try {
-                const normalized = await getAdultJournal(productId);
-                if (!active) return;
-                setJournal(normalized);
-                setOriginalJournal(normalized);
-                setLoadState("ready");
-            } catch {
-                if (active) setLoadState("error");
-            }
-        }
-        loadJournal();
-        return () => {
-            active = false;
-        };
-    }, [productId]);
+        // Merge clean paths only. Pause during writes to preserve in-flight reverts.
+        if (saveState === "saving") return;
+        setState((previous) => ({
+            draft: applyAdultJournalUpdates(serverJournal, buildAdultJournalUpdate(previous.draft, previous.baseline)),
+            baseline: serverJournal,
+        }));
+    }, [serverJournal, saveState]);
 
     useEffect(() => {
         if (saveState !== "saving" && saveState !== "failed") {
@@ -337,18 +343,19 @@ export function AdultJournalWorkspace() {
     };
 
     const saveJournal = async () => {
-        if (!productId || saveState === "saving") return;
+        if (!productId || saving.current) return;
         const updates = buildAdultJournalUpdate(journal, originalJournal);
         if (Object.keys(updates).length === 0) {
             setSaveState("clean");
             setSaveMessage("No changes to save");
             return;
         }
+        saving.current = true;
         setSaveState("saving");
         setSaveMessage("Saving journal…");
         try {
-            await updateAdultJournal(productId, updates);
-            setOriginalJournal(journal);
+            await saveAdultJournal({id: productId, changes: updates});
+            setState((previous) => ({...previous, baseline: applyAdultJournalUpdates(previous.baseline, updates)}));
             setSaveState("saved");
             setSaveMessage("Changes saved");
             notify("Adult Journal saved");
@@ -356,6 +363,8 @@ export function AdultJournalWorkspace() {
             setSaveState("failed");
             setSaveMessage("Save failed. Your changes are still here.");
             notify("Adult Journal could not be saved");
+        } finally {
+            saving.current = false;
         }
     };
 
@@ -364,26 +373,6 @@ export function AdultJournalWorkspace() {
         element?.scrollIntoView({behavior: "smooth", block: "start"});
         if (element instanceof HTMLElement) element.focus({preventScroll: true});
     };
-
-    if (loadState === "loading") {
-        return (
-            <div className="baby-journal-editor-shell">
-                <div className="baby-journal-editor-state">
-                    <LoadingPanel text="Loading adult journal workspace"/>
-                </div>
-            </div>
-        );
-    }
-
-    if (loadState === "error") {
-        return (
-            <div className="baby-journal-editor-shell">
-                <div className="baby-journal-editor-state" role="alert">
-                    <p>Adult Journal is unavailable. Refresh the page and try again.</p>
-                </div>
-            </div>
-        );
-    }
 
     const activeLinks = sectionLinks[activeTab];
 
