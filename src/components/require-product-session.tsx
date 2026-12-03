@@ -40,7 +40,7 @@ function DeviceSessionRoutes() {
     useEffect(() => {
         // Editors still write through their existing repositories. Mark these
         // caches stale on entry so browser-back navigation revalidates their saves.
-        if (pathname.startsWith('/manage-device/') && pathname !== '/manage-device/business-card' && pathname !== '/manage-device/custom-link' && pathname !== '/manage-device/upload-files' && pathname !== '/manage-device/upload-video' && pathname !== '/manage-device/baby-journal' && pathname !== '/manage-device/adult-journal') {
+        if (pathname.startsWith('/manage-device/') && pathname !== '/manage-device/business-card' && pathname !== '/manage-device/custom-link' && pathname !== '/manage-device/upload-files' && pathname !== '/manage-device/upload-video' && pathname !== '/manage-device/baby-journal' && pathname !== '/manage-device/adult-journal' && pathname !== '/manage-device/upload-songs') {
             void client.invalidateQueries({queryKey: deviceKeys.lists, refetchType: 'none'});
             void client.invalidateQueries({queryKey: deviceKeys.products, refetchType: 'none'});
         }

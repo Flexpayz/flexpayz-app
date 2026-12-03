@@ -1179,7 +1179,7 @@ function getInitialTab(): WorkspaceTab {
 
 function openEditor(section: PublicSectionDefinition, productId: string, navigate: ReturnType<typeof useNavigate>) {
     const path = `/manage-device/${section.route}?product_id=${encodeURIComponent(productId)}`;
-    if (section.id === Preview.BUSINESS_CARD || section.id === Preview.CUSTOM_LINK || section.id === Preview.UPLOAD_FILE || section.id === Preview.UPLOAD_VIDEO || section.id === Preview.BABY_JOURNAL || section.id === Preview.ADULT_JOURNAL) navigate(path);
+    if (section.id === Preview.BUSINESS_CARD || section.id === Preview.CUSTOM_LINK || section.id === Preview.UPLOAD_FILE || section.id === Preview.UPLOAD_VIDEO || section.id === Preview.BABY_JOURNAL || section.id === Preview.ADULT_JOURNAL || section.id === Preview.UPLOAD_SONGS) navigate(path);
     else window.location.assign(path);
 }
 
