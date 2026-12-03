@@ -1,5 +1,5 @@
-import {FormEvent, useContext, useEffect, useMemo, useRef, useState} from "react";
-import {Box, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField} from "@mui/material";
+import {FormEvent, useEffect, useMemo, useRef, useState} from "react";
+import {Alert, Box, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField} from "@mui/material";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
@@ -7,71 +7,49 @@ import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 import YouTubeIcon from "@mui/icons-material/YouTube";
 import YouTube from "react-youtube";
-import {useNavigate} from "react-router";
-import {Product, defaultProduct} from "../control-state";
-import {ManageProductContext} from "../contexts";
+import {useLocation, useNavigate} from "react-router";
+import {Link} from "react-router-dom";
+import {useQueryClient} from "@tanstack/react-query";
+import {useManagedProduct, useUpdateManagedProduct} from "../query/devices";
+import {youtubeMetadataOptions} from "../query/uploadVideo";
+import type {Product} from "../firestore/schema/products";
 import {AppButton, BackButton, FlexPayzLogo, LoadingPanel, PageShell} from "./design-system";
-import {getProductIdFromURL} from "../utils";
 import {
     ParsedYouTubeUrl,
     YouTubeMetadataStatus,
     YouTubeVideoMetadata,
-    fetchYouTubeMetadata,
     getFallbackYouTubeMetadata,
     getYouTubeInputError,
     parseYouTubeUrl,
 } from "../youtube-video";
 import "../Pages/manager.css";
-import {getProduct, updateProduct} from "../firestore/repositories/products";
 
 type SaveState = "idle" | "dirty" | "checking" | "saving" | "saved" | "failed";
 type PageStatus = "loading" | "ready" | "not-found" | "error";
 
 export function UploadVideoSettingsWrapper() {
-    const productId = getProductIdFromURL();
-    const [productState, setProductState] = useState<Product>(defaultProduct);
-    const [status, setStatus] = useState<PageStatus>("loading");
-
-    useEffect(() => {
-        let active = true;
-
-        async function loadProduct() {
-            if (!productId) {
-                setStatus("not-found");
-                return;
-            }
-
-            try {
-                const product = await getProduct(productId);
-                if (!active) return;
-                if (!product) {
-                    setStatus("not-found");
-                    return;
-                }
-                setProductState(product);
-                setStatus("ready");
-            } catch {
-                if (active) setStatus("error");
-            }
-        }
-
-        loadProduct();
-        return () => {
-            active = false;
-        };
-    }, [productId]);
-
-    return (
-        <ManageProductContext.Provider value={{productState, setProductState, invalidFields: new Map()}}>
-            {status === "ready" ? <UploadVideoSettings/> : <UploadVideoEditorState state={status}/>}
-        </ManageProductContext.Provider>
-    );
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    const query = useManagedProduct(productId);
+    if (!productId || query.data === null) return <UploadVideoEditorState state="not-found"/>;
+    if (!query.data) return <UploadVideoEditorState state={query.isError ? "error" : "loading"} onRetry={() => {void query.refetch();}}/>;
+    return <>
+        {query.isError && <Alert severity="error">Could not refresh your video. Your draft is still here.
+            <AppButton onClick={() => {void query.refetch();}}>Retry</AppButton>
+        </Alert>}
+        <UploadVideoSettings key={productId} productId={productId} productState={query.data}/>
+    </>;
 }
 
-export function UploadVideoSettings() {
+export function UploadVideoSettings({productId, productState}: {productId: string; productState: Product}) {
     const navigate = useNavigate();
-    const productId = getProductIdFromURL();
-    const {productState, setProductState} = useContext(ManageProductContext);
+    const client = useQueryClient();
+    const {mutateAsync: saveProduct} = useUpdateManagedProduct();
+    const dirty = useRef(false);
+    const saving = useRef(false);
+    const editRevision = useRef(0);
+    const checkRevision = useRef(0);
+    useEffect(() => () => {checkRevision.current += 1;}, []);
     const savedParsed = useMemo(() => parseYouTubeUrl(productState.youtubeLink || ""), [productState.youtubeLink]);
     const [draft, setDraft] = useState(productState.youtubeLink || "");
     const draftParsed = useMemo(() => parseYouTubeUrl(draft), [draft]);
@@ -89,10 +67,13 @@ export function UploadVideoSettings() {
     const hasStagedRemoval = saveState === "dirty" && !draft.trim() && Boolean(productState.youtubeLink);
     const hasCheckedChange = Boolean(checkedParsed && checkedParsed.canonicalUrl !== savedCanonical);
     const hasRemovalChange = !checkedParsed && !draft.trim() && Boolean(productState.youtubeLink);
-    const canCheck = Boolean(draftParsed) && normalizedDraft !== checkedParsed?.canonicalUrl && saveState !== "checking";
-    const canSave = saveState !== "saving" && (hasCheckedChange || hasRemovalChange);
+    const canCheck = Boolean(draftParsed) && normalizedDraft !== checkedParsed?.canonicalUrl && saveState !== "checking" && saveState !== "saving";
+    const canSave = saveState !== "saving" && saveState !== "checking" && !inputError
+        && ((hasCheckedChange && normalizedDraft === checkedParsed?.canonicalUrl) || hasRemovalChange);
 
     useEffect(() => {
+        if (dirty.current) return;
+        checkRevision.current += 1;
         setDraft(productState.youtubeLink || "");
         const parsed = parseYouTubeUrl(productState.youtubeLink || "");
         setCheckedParsed(parsed);
@@ -103,9 +84,14 @@ export function UploadVideoSettings() {
     }, [productState.youtubeLink]);
 
     const updateDraft = (value: string) => {
+        dirty.current = true;
+        editRevision.current += 1;
+        checkRevision.current += 1;
         setDraft(value);
-        setSaveState("dirty");
-        setSaveMessage(value.trim() ? "Unsaved YouTube link" : "Removal staged. Save changes to publish it.");
+        if (!saving.current) {
+            setSaveState("dirty");
+            setSaveMessage(value.trim() ? "Unsaved YouTube link" : "Removal staged. Save changes to publish it.");
+        }
         if (!value.trim()) {
             setCheckedParsed(null);
             setMetadata(null);
@@ -115,17 +101,20 @@ export function UploadVideoSettings() {
 
     const checkVideo = async (event?: FormEvent) => {
         event?.preventDefault();
+        if (saving.current) return;
         if (!draftParsed || saveState === "checking") {
             setSaveState("failed");
             setSaveMessage("Enter a valid YouTube, youtu.be or YouTube Shorts URL.");
             return;
         }
 
+        const request = ++checkRevision.current;
         setSaveState("checking");
         setMetadataStatus("checking");
         setSaveMessage("Checking video details");
         try {
-            const nextMetadata = await fetchYouTubeMetadata(draftParsed);
+            const nextMetadata = await client.fetchQuery(youtubeMetadataOptions(draftParsed));
+            if (request !== checkRevision.current) return;
             setCheckedParsed(draftParsed);
             setMetadata(nextMetadata);
             setMetadataStatus(nextMetadata.source === "fallback" ? "unavailable" : "found");
@@ -133,6 +122,7 @@ export function UploadVideoSettings() {
             setSaveMessage(nextMetadata.source === "fallback" ? "Valid YouTube link. Metadata fallback used." : "Video details found");
             liveRegionRef.current?.focus();
         } catch {
+            if (request !== checkRevision.current) return;
             setMetadataStatus("unavailable");
             setSaveState("failed");
             setSaveMessage("This video is unavailable. It may be private, age-restricted, region-restricted or removed.");
@@ -141,38 +131,38 @@ export function UploadVideoSettings() {
 
     const saveChanges = async (event?: FormEvent) => {
         event?.preventDefault();
-        if (!productId || !canSave) return;
+        if (!productId || !canSave || saving.current) return;
 
         const nextYoutubeLink = hasRemovalChange ? "" : checkedParsed?.canonicalUrl || "";
+        const revision = editRevision.current;
+        saving.current = true;
         setSaveState("saving");
         setSaveMessage(nextYoutubeLink ? "Saving featured video" : "Removing featured video");
         try {
-            await updateProduct(productId, {youtubeLink: nextYoutubeLink});
-            setProductState((prev: Product) => ({...prev, youtubeLink: nextYoutubeLink}));
-            setSaveState("saved");
-            setSaveMessage(nextYoutubeLink ? "Featured video saved" : "Featured video removed");
+            await saveProduct({id: productId, changes: {youtubeLink: nextYoutubeLink}});
+            const hasNewEdits = editRevision.current !== revision;
+            if (!hasNewEdits) {
+                dirty.current = false;
+                setDraft(nextYoutubeLink);
+            }
+            setSaveState(hasNewEdits ? "dirty" : "saved");
+            setSaveMessage(hasNewEdits ? "Unsaved YouTube link" : nextYoutubeLink ? "Featured video saved" : "Featured video removed");
         } catch {
             setSaveState("failed");
             setSaveMessage("Save failed. Your draft is still here.");
+        } finally {
+            saving.current = false;
         }
     };
 
     const stageRemoval = () => {
         setRemoveOpen(false);
-        setDraft("");
-        setCheckedParsed(null);
-        setMetadata(null);
-        setMetadataStatus("idle");
-        setSaveState("dirty");
+        updateDraft("");
         setSaveMessage("Removal staged. Save changes to publish it.");
     };
 
     const replaceLink = () => {
-        setDraft("");
-        setCheckedParsed(null);
-        setMetadata(null);
-        setMetadataStatus("idle");
-        setSaveState("dirty");
+        updateDraft("");
         setSaveMessage("Paste a replacement YouTube link.");
     };
 
@@ -187,17 +177,17 @@ export function UploadVideoSettings() {
                     <p className="workspace-sidebar-kicker">{productState.name || "FlexPayz product"}</p>
                     <h2>Upload Video</h2>
                     <nav>
-                        <a href={`/manage-device?product_id=${productId}`}>Overview</a>
-                        <a href={`/manage-device?product_id=${productId}&tab=content`}>Content</a>
+                        <Link to={`/manage-device?product_id=${encodeURIComponent(productId)}`}>Overview</Link>
+                        <Link to={`/manage-device?product_id=${encodeURIComponent(productId)}&tab=content`}>Content</Link>
                         <a className="is-active" href="#upload-video-editor">Upload Video <ArrowForwardRoundedIcon fontSize="small"/></a>
-                        <a href={`/manage-device?product_id=${productId}&tab=settings`}>Settings</a>
+                        <Link to={`/manage-device?product_id=${encodeURIComponent(productId)}&tab=settings`}>Settings</Link>
                     </nav>
                     <div className="upload-video-status-card">
                         <strong>{checkedParsed ? "READY" : "NOT READY"}</strong>
                         <span>{checkedParsed ? "YouTube embed" : "Paste one YouTube link"}</span>
                     </div>
                     <div className="business-autosave-card" aria-live="polite">
-                        <strong>{saveState === "failed" ? "Needs attention" : "Autosave on"}</strong>
+                        <strong>{saveState === "failed" ? "Needs attention" : "Save to publish"}</strong>
                         <span>{saveMessage}</span>
                     </div>
                 </aside>
@@ -423,7 +413,7 @@ function RemoveVideoDialog({
     );
 }
 
-function UploadVideoEditorState({state}: {state: PageStatus}) {
+function UploadVideoEditorState({state, onRetry}: {state: PageStatus; onRetry?: () => void}) {
     return (
         <PageShell bleed className="upload-video-editor-shell">
             <div className="business-editor-state" role={state === "loading" ? undefined : "alert"}>
@@ -434,6 +424,7 @@ function UploadVideoEditorState({state}: {state: PageStatus}) {
                         <FlexPayzLogo/>
                         <h1>{state === "not-found" ? "Device not found" : "Upload Video unavailable"}</h1>
                         <p>Return to My Devices and try again.</p>
+                        {state === "error" && <AppButton onClick={onRetry}>Retry</AppButton>}
                     </>
                 )}
             </div>
