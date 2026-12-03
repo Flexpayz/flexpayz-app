@@ -69,6 +69,7 @@ function renderWorkspace(initialEntry = "/manage-device?product_id=p1", client =
                     <Route path="/manage-devices" element={<h1>My devices page</h1>}/>
                     <Route path="/manage-device" element={<ManageDevice/>}/>
                     <Route path="/manage-device/business-card" element={<h1>Business Card editor</h1>}/>
+                    <Route path="/manage-device/custom-link" element={<h1>Custom Link editor</h1>}/>
                 </Routes>
             </MemoryRouter>
         </FlexPayzThemeProvider></QueryClientProvider>
@@ -282,5 +283,14 @@ it('opens the business card editor through the router while retaining cached pro
     await screen.findByRole('heading', {name: 'Overview'});
     fireEvent.click(screen.getByRole('button', {name: 'Edit Business Card'}));
     expect(await screen.findByRole('heading', {name: 'Business Card editor'})).toBeInTheDocument();
+    expect(client.getQueryData(deviceKeys.product('p1'))).toEqual(expect.objectContaining({name: product.name}));
+});
+
+
+it('opens the custom link editor through the router while retaining cached product data', async () => {
+    const {client} = renderWorkspace();
+    await screen.findByRole('heading', {name: 'Overview'});
+    fireEvent.click(screen.getByRole('button', {name: 'Edit Custom Link'}));
+    expect(await screen.findByRole('heading', {name: 'Custom Link editor'})).toBeInTheDocument();
     expect(client.getQueryData(deviceKeys.product('p1'))).toEqual(expect.objectContaining({name: product.name}));
 });

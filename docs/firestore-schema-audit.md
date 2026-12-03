@@ -127,3 +127,11 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Draft fields stay local. Focus/reconnection refreshes merge untouched fields while preserving fields changed since the previous server snapshot. Edits made during an in-flight save schedule the next autosave; PDF upload metadata is integrated before text autosave resumes.
 - Business card navigation now uses the router with the product ID intact, preserving the in-memory cache between workspace and editor. The legacy-editor invalidation bridge excludes this migrated route.
 - Collection names, schemas, payload fields, public rendering, Storage paths and upload validation are unchanged. Existing image/PDF upload controls are retained; this task changes their cache coordination, not their UI or Storage contract.
+
+
+## Custom link query migration (2026-12-03)
+
+- Custom Link now reads the authenticated product query and saves through the shared product mutation. Successful writes patch product/device-list caches; failed writes retain the last saved destination and the local draft.
+- The 1.2-second autosave, explicit save, URL normalization and validation remain. Empty, credential-bearing and unsupported-protocol drafts do not write. Edits made during saves, including reverts, are queued; focus refreshes update clean destinations without replacing unsaved drafts.
+- Workspace/custom-link navigation uses the router with the product ID intact. This migrated route is excluded from legacy-editor invalidation. Changing products resets local editor state and cancels the old pending debounce timer.
+- Only the existing `products.customLink` field is written. No schema, rules, collection, public redirect/password behavior, or translation changes are introduced.

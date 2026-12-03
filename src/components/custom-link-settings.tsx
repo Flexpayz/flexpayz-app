@@ -1,128 +1,111 @@
-import {FormEvent, useContext, useEffect, useMemo, useRef, useState} from "react";
-import {Box, CircularProgress, TextField} from "@mui/material";
+import {FormEvent, useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {Alert, Box, CircularProgress, TextField} from "@mui/material";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import ContentCopyRoundedIcon from "@mui/icons-material/ContentCopyRounded";
 import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
-import {useNavigate} from "react-router";
-import {Product, defaultProduct} from "../control-state";
-import {ManageProductContext} from "../contexts";
+import {useLocation, useNavigate} from "react-router";
+import type {Product} from "../firestore/schema/products";
+import {Link} from "react-router-dom";
+import {useManagedProduct, useUpdateManagedProduct} from "../query/devices";
 import {buildCustomLinkUpdate, parseCustomLink} from "../custom-link";
 import {AppButton, BackButton, FlexPayzLogo, LoadingPanel, PageShell} from "./design-system";
-import {getProductIdFromURL} from "../utils";
 import "../Pages/manager.css";
-import {getProduct, updateProduct} from "../firestore/repositories/products";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "failed";
 const AUTOSAVE_DELAY = 1200;
 
 export function CustomLinkSettingsWrapper() {
-    const productId = getProductIdFromURL();
-    const [productState, setProductState] = useState<Product>(defaultProduct);
-    const [status, setStatus] = useState<"loading" | "ready" | "not-found" | "error">("loading");
-
-    useEffect(() => {
-        let active = true;
-
-        async function loadProduct() {
-            if (!productId) {
-                setStatus("not-found");
-                return;
-            }
-
-            try {
-                const product = await getProduct(productId);
-                if (!active) return;
-                if (!product) {
-                    setStatus("not-found");
-                    return;
-                }
-                setProductState(product);
-                setStatus("ready");
-            } catch {
-                if (active) setStatus("error");
-            }
-        }
-
-        loadProduct();
-        return () => {
-            active = false;
-        };
-    }, [productId]);
-
-    return (
-        <ManageProductContext.Provider value={{productState, setProductState, invalidFields: new Map()}}>
-            {status === "ready" ? <CustomLinkSettings/> : <CustomLinkEditorState state={status}/>}
-        </ManageProductContext.Provider>
-    );
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    const query = useManagedProduct(productId);
+    if (!productId || query.data === null) return <CustomLinkEditorState state="not-found"/>;
+    if (!query.data) return <CustomLinkEditorState state={query.isError ? "error" : "loading"} onRetry={() => {void query.refetch();}}/>;
+    return <>
+        {query.isError && <Alert severity="error">Could not refresh your custom link. Your draft is still here.
+            <AppButton onClick={() => {void query.refetch();}}>Retry</AppButton>
+        </Alert>}
+        <CustomLinkSettings key={productId} productId={productId} productState={query.data}/>
+    </>;
 }
 
-export function CustomLinkSettings() {
+export function CustomLinkSettings({productId, productState}: {productId: string; productState: Product}) {
     const navigate = useNavigate();
-    const productId = getProductIdFromURL();
-    const {productState, setProductState} = useContext(ManageProductContext);
+    const {mutateAsync: saveProduct} = useUpdateManagedProduct();
     const [draft, setDraft] = useState(productState.customLink || "");
     const [saveState, setSaveState] = useState<SaveState>("idle");
     const [saveMessage, setSaveMessage] = useState("Autosave on");
     const [copyMessage, setCopyMessage] = useState("");
     const [tested, setTested] = useState(false);
     const autosaveTimer = useRef<number | undefined>();
-    const lastSaved = useRef(productState.customLink || "");
+    const dirty = useRef(false);
+    const saving = useRef(false);
+    const editRevision = useRef(0);
     const result = useMemo(() => parseCustomLink(draft), [draft]);
     const liveResult = useMemo(() => parseCustomLink(productState.customLink), [productState.customLink]);
     const canSave = result.isValid && Boolean(result.normalizedUrl) && saveState !== "saving";
 
     useEffect(() => {
-        if (!productId || !result.isValid || !result.normalizedUrl || result.normalizedUrl === lastSaved.current || saveState !== "dirty") return;
+        // Refresh clean data, but only a successful write can acknowledge a draft.
+        if (!dirty.current) {
+            setDraft(productState.customLink || "");
+            setTested(false);
+            setCopyMessage("");
+        }
+    }, [productState.customLink]);
 
-        window.clearTimeout(autosaveTimer.current);
-        autosaveTimer.current = window.setTimeout(async () => {
-            setSaveState("saving");
-            setSaveMessage("Autosaving");
-            try {
-                await updateProduct(productId || "", buildCustomLinkUpdate(draft));
-                lastSaved.current = result.normalizedUrl || "";
-                setProductState((prev: Product) => ({...prev, customLink: result.normalizedUrl || ""}));
-                setSaveState("saved");
-                setSaveMessage("Destination saved");
-            } catch {
-                setSaveState("failed");
-                setSaveMessage("Save failed. Your draft is still here.");
+    const saveDestination = useCallback(async (mode: "manual" | "autosave") => {
+        if (saving.current) return;
+        const payload = buildCustomLinkUpdate(draft);
+        const revision = editRevision.current;
+        saving.current = true;
+        setSaveState("saving");
+        setSaveMessage(mode === "autosave" ? "Autosaving" : "Saving destination");
+        try {
+            await saveProduct({id: productId, changes: payload});
+            const hasNewEdits = editRevision.current !== revision;
+            if (!hasNewEdits) {
+                dirty.current = false;
+                setDraft(payload.customLink);
             }
-        }, AUTOSAVE_DELAY);
+            setSaveState(hasNewEdits ? "dirty" : "saved");
+            setSaveMessage(hasNewEdits ? "Unsaved destination" : "Destination saved");
+        } catch {
+            setSaveState("failed");
+            setSaveMessage("Save failed. Your draft is still here.");
+        } finally {
+            saving.current = false;
+        }
+    }, [draft, productId, saveProduct]);
 
+    useEffect(() => {
+        if (!productId || !result.isValid || !result.normalizedUrl || saveState !== "dirty" || saving.current) return;
+        autosaveTimer.current = window.setTimeout(() => {void saveDestination("autosave");}, AUTOSAVE_DELAY);
         return () => window.clearTimeout(autosaveTimer.current);
-    }, [draft, productId, result.isValid, result.normalizedUrl, saveState, setProductState]);
+    }, [productId, result.isValid, result.normalizedUrl, saveState, saveDestination]);
 
     const updateDraft = (value: string) => {
+        dirty.current = true;
+        editRevision.current += 1;
         setDraft(value);
         setCopyMessage("");
-        setSaveState("dirty");
-        setSaveMessage("Unsaved destination");
+        setTested(false);
+        if (!saving.current) {
+            setSaveState("dirty");
+            setSaveMessage("Unsaved destination");
+        }
     };
 
     const saveChanges = async (event?: FormEvent) => {
         event?.preventDefault();
+        if (saving.current) return;
         window.clearTimeout(autosaveTimer.current);
         if (!canSave || !productId) {
             setSaveState("failed");
             setSaveMessage(result.issue === "empty" ? "Enter the website or page this device should open." : "Fix the URL before saving.");
             return;
         }
-
-        setSaveState("saving");
-        setSaveMessage("Saving destination");
-        try {
-            const payload = buildCustomLinkUpdate(draft);
-            await updateProduct(productId, payload);
-            lastSaved.current = payload.customLink;
-            setProductState((prev: Product) => ({...prev, customLink: payload.customLink}));
-            setSaveState("saved");
-            setSaveMessage("Destination saved");
-        } catch {
-            setSaveState("failed");
-            setSaveMessage("Save failed. Your draft is still here.");
-        }
+        await saveDestination("manual");
     };
 
     const copyDestination = async () => {
@@ -147,10 +130,10 @@ export function CustomLinkSettings() {
                     <p className="workspace-sidebar-kicker">{productState.name || "FlexPayz product"}</p>
                     <h2>Custom Link</h2>
                     <nav>
-                        <a href={`/manage-device?product_id=${productId}`}>Overview</a>
-                        <a href={`/manage-device?product_id=${productId}&tab=content`}>Content</a>
+                        <Link to={`/manage-device?product_id=${encodeURIComponent(productId)}`}>Overview</Link>
+                        <Link to={`/manage-device?product_id=${encodeURIComponent(productId)}&tab=content`}>Content</Link>
                         <a className="is-active" href="#custom-link-editor">Custom Link <ArrowForwardRoundedIcon fontSize="small"/></a>
-                        <a href={`/manage-device?product_id=${productId}&tab=settings`}>Settings</a>
+                        <Link to={`/manage-device?product_id=${encodeURIComponent(productId)}&tab=settings`}>Settings</Link>
                     </nav>
                     <div className="custom-link-status-card">
                         <strong>{result.isValid ? "Ready to open" : "Needs destination"}</strong>
@@ -258,7 +241,7 @@ function ChecklistItem({complete, title, text}: {complete: boolean; title: strin
     );
 }
 
-function CustomLinkEditorState({state}: {state: "loading" | "not-found" | "error"}) {
+function CustomLinkEditorState({state, onRetry}: {state: "loading" | "not-found" | "error"; onRetry?: () => void}) {
     return (
         <PageShell bleed className="custom-link-editor-shell">
             <div className="business-editor-state" role={state === "loading" ? undefined : "alert"}>
@@ -269,6 +252,7 @@ function CustomLinkEditorState({state}: {state: "loading" | "not-found" | "error
                         <FlexPayzLogo/>
                         <h1>{state === "not-found" ? "Device not found" : "Custom Link unavailable"}</h1>
                         <p>Return to My Devices and try again.</p>
+                        {state === "error" && <AppButton onClick={onRetry}>Retry</AppButton>}
                     </>
                 )}
             </div>
