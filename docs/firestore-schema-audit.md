@@ -110,3 +110,12 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 ## Development mirror refresh (2026-10-20)
 
 `admin-scripts/mirrorToDev.cjs` is an offline Admin SDK reader of production and reader/writer of the allowlisted dev project. Its default is read-only planning. Explicit apply replaces changed dev documents with transformed production payloads and deletes dev-only documents, including the dev mail queue and subcollections; production mail is never replayed. Existing document updates/deletes check inspected update times. Auth rebuilds retain production UIDs, so ownership IDs are preserved, but source orphaned ownership records remain orphaned. No source schemas, application repositories or production writes change. Dev-only data/schema experiments are discarded. Selected-service refreshes and interruption recovery are documented in `docs/firebase-development.md`.
+
+
+## Device query cache pilot (2026-12-03)
+
+- My devices and the device workspace now read through `src/query/devices.ts`, which calls the existing typed products, permissions and users repositories. Product and permission reads run concurrently; dashboard product reads populate the same product cache used by the workspace.
+- TanStack Query caches are memory-only and scoped to the authenticated product-session route boundary. Switching accounts, signing out or leaving that boundary discards the cache. Public pages do not consume it.
+- Queries stay fresh for 30 seconds; inactive entries expire after five minutes. Window focus, reconnection and stale remounts refresh stale queries. Automatic retries are disabled; failed background refreshes retain existing content and expose Retry.
+- Workspace writes update cached products and device lists only after repository success. Activation still rechecks the product directly and preserves the existing two-write sequence; only a fully successful activation is added to the cache. Reset invalidates product/list queries. Entering an unmigrated editor marks product/list caches stale so returning to management revalidates existing editor saves.
+- Form drafts remain local and are preserved across cache refreshes. This pilot adds no Firestore fields, collection/path changes, schema changes, rule changes, persistent offline cache or realtime subscriptions. Existing activation partial-write and public-password limitations remain unchanged.

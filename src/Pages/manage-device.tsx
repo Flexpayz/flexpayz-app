@@ -1,3 +1,5 @@
+import {useQueryClient} from "@tanstack/react-query";
+import {deviceKeys, cancelDeviceReads, useManagedProduct, useManagedPermissions, useUpdateManagedProduct} from "../query/devices";
 import './manager.css';
 import {
     Alert,
@@ -57,8 +59,6 @@ import {
 } from "../product-visibility";
 import {getProductIdFromURL} from "../utils";
 import {useResetDevice} from "../useProductData";
-import {getProduct, updateProduct as updateProductDocument} from "../firestore/repositories/products";
-import {getPermissions} from "../firestore/repositories/permissions";
 
 type WorkspaceTab = 'overview' | 'content' | 'settings';
 type SaveState = 'idle' | 'saving' | 'success' | 'error';
@@ -76,13 +76,23 @@ const DEVICE_WORKSPACE_SHELL_SX = {
 };
 
 export function ManageDevice() {
-    const productId = getProductIdFromURL();
+    const location = useLocation();
+    const productId = new URLSearchParams(location.search).get('product_id') || '';
+    return <DeviceWorkspace key={productId} productId={productId}/>;
+}
+
+function DeviceWorkspace({productId}: {productId: string}) {
     const navigate = useNavigate();
     const location = useLocation();
-    const [productState, setProductState] = useState<Product>(defaultProduct);
-    const [permissions, setPermissions] = useState<Permissions>(defaultPermissions);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
+    const productQuery = useManagedProduct(productId);
+    const permissionsQuery = useManagedPermissions(productId);
+    const [productState, setProductState] = useState<Product>(() => productQuery.data || defaultProduct);
+    const permissions = permissionsQuery.data || defaultPermissions;
+    const [hydrated, setHydrated] = useState(Boolean(productQuery.data));
+    const queryError = productQuery.error || permissionsQuery.error;
+    const error = !productId || productQuery.data === null ? 'Device not found.'
+        : queryError ? getWorkspaceError((queryError as {code?: string}).code) : '';
+    const loading = !error && (!hydrated || permissionsQuery.isPending);
     const [statusMessage, setStatusMessage] = useState('');
     const [activeTab, setActiveTab] = useState<WorkspaceTab>(getInitialTab());
     const [openVisibilitySelector, setOpenVisibilitySelector] = useState(false);
@@ -93,39 +103,11 @@ export function ManageDevice() {
     }, [location.search]);
 
     useEffect(() => {
-        let ignore = false;
-        (async () => {
-            if (!productId) {
-                setError('Device not found.');
-                setLoading(false);
-                return;
-            }
-
-            setLoading(true);
-            setError('');
-            try {
-                const product = await getProduct(productId);
-                if (!product) {
-                    if (!ignore) setError('Device not found.');
-                    return;
-                }
-
-                const productPermissions = await getPermissions(productId);
-                if (!ignore) {
-                    setProductState((current) => ({...current, ...product}));
-                    setPermissions(productPermissions);
-                }
-            } catch (requestError: any) {
-                if (!ignore) setError(getWorkspaceError(requestError?.code));
-            } finally {
-                if (!ignore) setLoading(false);
-            }
-        })();
-
-        return () => {
-            ignore = true;
-        };
-    }, [productId]);
+        if (productQuery.data) {
+            setProductState(productQuery.data);
+            setHydrated(true);
+        }
+    }, [productQuery.data]);
 
     useEffect(() => {
         tabHeadingRef.current?.focus();
@@ -148,12 +130,16 @@ export function ManageDevice() {
         return <WorkspaceLoading/>;
     }
 
-    if (error) {
+    if (error && (!hydrated || !permissionsQuery.data || productQuery.data === null)) {
         return (
             <PageShell bleed className="device-workspace-shell" sx={DEVICE_WORKSPACE_SHELL_SX}>
                 <Box className="device-workspace-page">
                     <Surface className="device-workspace-error" role="alert">
                         <strong>{error}</strong>
+                        {productId && queryError && <AppButton onClick={() => {
+                            void productQuery.refetch();
+                            void permissionsQuery.refetch();
+                        }}>Retry</AppButton>}
                         <p>Return to My Devices and choose a product again.</p>
                         <AppButton variant="contained" className="workspace-primary-button" onClick={() => navigate('/manage-devices')}>
                             Back to My Devices
@@ -187,6 +173,10 @@ export function ManageDevice() {
                                     visibleCount={visibleSections.length}
                                 />
                                 <span className="workspace-live-region" aria-live="polite">{statusMessage}</span>
+                                {queryError && <Alert severity="error">{error} <AppButton onClick={() => {
+                                    void productQuery.refetch();
+                                    void permissionsQuery.refetch();
+                                }}>Retry</AppButton></Alert>}
                                 <Box key={activeTab} className="device-workspace-panel">
                                     {activeTab === 'overview' && (
                                         <DeviceOverview
@@ -521,6 +511,7 @@ function VisibleSectionsDialog({
     productId: string;
     onSaved: (sections: any[]) => void;
 }) {
+    const saveProduct = useUpdateManagedProduct();
     const fullScreen = useMediaQuery('(max-width: 700px)');
     const permittedSections = getPermittedSections(permissions);
     const [draft, setDraft] = useState<any[]>(visibleSections);
@@ -529,13 +520,15 @@ function VisibleSectionsDialog({
     const [confirmDiscard, setConfirmDiscard] = useState(false);
     const dirty = draft.join('|') !== visibleSections.join('|');
 
+    const wasOpen = useRef(false);
     useEffect(() => {
-        if (open) {
+        if (open && !wasOpen.current) {
             setDraft(visibleSections);
             setSaveState('idle');
             setError('');
             setConfirmDiscard(false);
         }
+        wasOpen.current = open;
     }, [open, visibleSections]);
 
     const toggleSection = (section: PublicSectionDefinition) => {
@@ -558,7 +551,7 @@ function VisibleSectionsDialog({
         setError('');
         try {
             const payload = buildVisibleSectionsWrite(draft, permissions);
-            await updateProductDocument(productId, payload);
+            await saveProduct.mutateAsync({id: productId, changes: payload});
             onSaved(payload.visibleSections);
             setSaveState('success');
             onClose();
@@ -650,6 +643,7 @@ function DeviceSettings({
     visibleSections: any[];
     onStatus: (message: string) => void;
 }) {
+    const saveProduct = useUpdateManagedProduct();
     const [nameDraft, setNameDraft] = useState(product.name || '');
     const [nameState, setNameState] = useState<SaveState>('idle');
     const [nameError, setNameError] = useState('');
@@ -663,9 +657,16 @@ function DeviceSettings({
     const [resetOpen, setResetOpen] = useState(false);
     const resetButtonRef = useRef<HTMLButtonElement>(null);
 
+    const previousSavedName = useRef(product.name || '');
+    const previousPasswordEnabled = useRef(Boolean(product.publicPagePasswordActivated));
     useEffect(() => {
-        setNameDraft(product.name || '');
-        setPasswordEnabled(Boolean(product.publicPagePasswordActivated));
+        // Refresh clean fields, but never replace an unsaved name/password draft.
+        const previousName = previousSavedName.current;
+        const previousEnabled = previousPasswordEnabled.current;
+        setNameDraft((draft) => draft === previousName ? product.name || '' : draft);
+        setPasswordEnabled((draft) => draft === previousEnabled ? Boolean(product.publicPagePasswordActivated) : draft);
+        previousSavedName.current = product.name || '';
+        previousPasswordEnabled.current = Boolean(product.publicPagePasswordActivated);
     }, [product.name, product.publicPagePasswordActivated]);
 
     useEffect(() => {
@@ -689,7 +690,7 @@ function DeviceSettings({
         setNameState('saving');
         setNameError('');
         try {
-            await updateProductDocument(productId, {name: nextName});
+            await saveProduct.mutateAsync({id: productId, changes: {name: nextName}});
             updateProduct({name: nextName});
             setNameState('success');
             onStatus('Device name updated');
@@ -702,7 +703,7 @@ function DeviceSettings({
     const saveLanguage = async (language: Languages) => {
         setPublicExperienceStatus({state: 'saving', message: 'Saving data'});
         try {
-            await updateProductDocument(productId, {previewLanguage: language});
+            await saveProduct.mutateAsync({id: productId, changes: {previewLanguage: language}});
             updateProduct({previewLanguage: language});
             setPublicExperienceStatus({state: 'success', message: 'Settings saved'});
             onStatus('Default public language updated');
@@ -718,7 +719,7 @@ function DeviceSettings({
         setActivationState('saving');
         setPublicExperienceStatus({state: 'saving', message: 'Saving data'});
         try {
-            await updateProductDocument(productId, {inactive: nextInactive});
+            await saveProduct.mutateAsync({id: productId, changes: {inactive: nextInactive}});
             setActivationState('success');
             setPublicExperienceStatus({state: 'success', message: 'Settings saved'});
             onStatus(nextActive ? 'Product activated' : 'Product inactivated');
@@ -741,7 +742,7 @@ function DeviceSettings({
         setPublicExperienceStatus({state: 'saving', message: 'Saving data'});
         try {
             const payload = {publicPagePasswordActivated: nextEnabled};
-            await updateProductDocument(productId, payload);
+            await saveProduct.mutateAsync({id: productId, changes: payload});
             updateProduct(payload);
             setPasswordState('success');
             setPublicExperienceStatus({state: 'success', message: 'Settings saved'});
@@ -763,7 +764,7 @@ function DeviceSettings({
         setPublicExperienceStatus({state: 'saving', message: 'Saving data'});
         try {
             const payload = {publicPagePasswordActivated: true, publicPagePassword: nextPassword};
-            await updateProductDocument(productId, payload);
+            await saveProduct.mutateAsync({id: productId, changes: payload});
             updateProduct(payload);
             setPasswordDraft('');
             setPasswordEnabled(true);
@@ -939,6 +940,8 @@ function ResetDeviceDialog({
     const [resetting, setResetting] = useState(false);
     const [error, setError] = useState('');
     const resetDevice = useResetDevice();
+    const client = useQueryClient();
+    const productId = getProductIdFromURL() || '';
     const matches = confirmation.trim() === deviceName;
 
     useEffect(() => {
@@ -954,7 +957,12 @@ function ResetDeviceDialog({
         setResetting(true);
         setError('');
         try {
+            await cancelDeviceReads(client, productId);
             await resetDevice();
+            await Promise.all([
+                client.invalidateQueries({queryKey: deviceKeys.product(productId)}),
+                client.invalidateQueries({queryKey: deviceKeys.lists}),
+            ]);
             onStatus('Device reset complete');
             onClose();
         } catch (resetError: any) {

@@ -1,3 +1,4 @@
+import {DeviceQueryProvider} from "../query/client";
 import {fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {MemoryRouter, Route, Routes} from "react-router-dom";
 import {useState} from "react";
@@ -68,7 +69,7 @@ function renderManageDevices() {
         const [state, setState] = useState({});
 
         return (
-            <FlexPayzThemeProvider>
+            <DeviceQueryProvider userId="user-1"><FlexPayzThemeProvider>
                 <MainContext.Provider value={{state, setState, db: {}}}>
                     <MemoryRouter initialEntries={["/manage-devices"]}>
                         <Routes>
@@ -79,7 +80,7 @@ function renderManageDevices() {
                         </Routes>
                     </MemoryRouter>
                 </MainContext.Provider>
-            </FlexPayzThemeProvider>
+            </FlexPayzThemeProvider></DeviceQueryProvider>
         );
     }
 

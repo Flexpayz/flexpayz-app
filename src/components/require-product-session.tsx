@@ -1,3 +1,6 @@
+import {useQueryClient} from "@tanstack/react-query";
+import {deviceKeys} from "../query/keys";
+import {DeviceQueryProvider} from "../query/client";
 import {useEffect, useState} from "react";
 import {getAuth, onAuthStateChanged} from "firebase/auth";
 import {Navigate, Outlet, useLocation} from "react-router";
@@ -27,5 +30,20 @@ export function RequireProductSession() {
         </div>
     );
     if (userId === null) return <Navigate to={createLoginPath(getRequestedPath(location))} replace/>;
-    return <Outlet key={userId}/>;
+    return <DeviceQueryProvider key={userId} userId={userId}><DeviceSessionRoutes/></DeviceQueryProvider>;
+}
+
+
+function DeviceSessionRoutes() {
+    const client = useQueryClient();
+    const {pathname} = useLocation();
+    useEffect(() => {
+        // Editors still write through their existing repositories. Mark these
+        // caches stale on entry so browser-back navigation revalidates their saves.
+        if (pathname.startsWith('/manage-device/')) {
+            void client.invalidateQueries({queryKey: deviceKeys.lists, refetchType: 'none'});
+            void client.invalidateQueries({queryKey: deviceKeys.products, refetchType: 'none'});
+        }
+    }, [client, pathname]);
+    return <Outlet/>;
 }
