@@ -144,3 +144,9 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Removal still deletes Storage first and clears the filename second. Successful Storage deletion updates the metadata cache even if the subsequent Firestore write fails, with an explicit retry path. A metadata/network failure alone is never treated as proof of deletion.
 - Workspace/upload-files navigation now preserves the query cache through router navigation. The migrated route is excluded from legacy-editor invalidation. The shared `FileUploadField` and `useResumableFileUpload` remain in use, including PDF validation, 10 MB limit, progress, cancellation, retry and replacement.
 - Only existing `filename1`, `filename2` and `filename3` fields are written. No collection, schema, rules, Storage path, public routing/password or translation changes are introduced.
+
+## Upload Video query migration (2026-12-03)
+
+- Upload Video reads through the authenticated product query and saves the existing `youtubeLink` field through the shared product mutation. Successful writes patch product/device-list caches; failures retain the local draft. Focus refreshes update clean links while preserving unsaved edits and staged removals.
+- YouTube details are cached by video ID for explicit Check video requests, using the existing oEmbed/fallback helper. Checking does not publish; Save changes still publishes a checked canonical URL or staged removal. Late checks cannot replace newer drafts, and edits during saves remain unsaved until explicitly checked/saved.
+- Workspace/editor navigation uses the router, and this route is excluded from legacy-editor invalidation. No collections, schemas, rules, Storage upload paths, public playback/password behavior or translations change. This editor configures YouTube links and does not upload video files.
