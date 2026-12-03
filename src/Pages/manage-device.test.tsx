@@ -1,4 +1,8 @@
-import {fireEvent, render, screen, waitFor, within} from "@testing-library/react";
+import {createDeviceQueryClient} from "../query/client";
+import {QueryClientProvider} from "@tanstack/react-query";
+import {deviceKeys} from "../query/devices";
+import {normalizeProduct} from "../firestore/schema/products";
+import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {MemoryRouter, Route, Routes} from "react-router-dom";
 import {doc, getDoc, updateDoc} from "firebase/firestore";
 import {useResetDevice} from "../useProductData";
@@ -56,18 +60,19 @@ function snap(data: any, exists = true) {
     };
 }
 
-function renderWorkspace(initialEntry = "/manage-device?product_id=p1") {
+function renderWorkspace(initialEntry = "/manage-device?product_id=p1", client = createDeviceQueryClient()) {
     window.history.pushState({}, '', initialEntry);
-    return render(
-        <FlexPayzThemeProvider>
+    const view = render(
+        <QueryClientProvider client={client}><FlexPayzThemeProvider>
             <MemoryRouter initialEntries={[initialEntry]}>
                 <Routes>
                     <Route path="/manage-devices" element={<h1>My devices page</h1>}/>
                     <Route path="/manage-device" element={<ManageDevice/>}/>
                 </Routes>
             </MemoryRouter>
-        </FlexPayzThemeProvider>
+        </FlexPayzThemeProvider></QueryClientProvider>
     );
+    return {...view, client};
 }
 
 beforeEach(() => {
@@ -220,4 +225,52 @@ describe("ManageDevice workspace", () => {
 
         await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
     });
+});
+
+
+it('returns to a cached workspace without a loading screen or extra product/permission reads', async () => {
+    const first = renderWorkspace();
+    await screen.findByRole('heading', {name: 'Overview'});
+    expect(mockedGetDoc).toHaveBeenCalledTimes(2);
+    first.unmount();
+    renderWorkspace('/manage-device?product_id=p1', first.client);
+    expect(screen.getByRole('heading', {name: 'Overview'})).toBeInTheDocument();
+    expect(screen.queryByText('Loading device workspace')).not.toBeInTheDocument();
+    expect(mockedGetDoc).toHaveBeenCalledTimes(2);
+});
+
+it('preserves an unsaved name and password when product data refreshes', async () => {
+    const {client} = renderWorkspace('/manage-device?product_id=p1&tab=settings');
+    await screen.findByRole('heading', {name: 'Settings'});
+    fireEvent.change(screen.getByLabelText('Device name'), {target: {value: 'My draft'}});
+    fireEvent.change(screen.getByLabelText('Public password'), {target: {value: 'Unsaved password'}});
+    await act(async () => {
+        client.setQueryData(deviceKeys.product('p1'), normalizeProduct({...product, name: 'Remote rename'}));
+    });
+    await waitFor(() => expect(screen.getAllByText('Remote rename').length).toBeGreaterThan(0));
+    expect(screen.getByLabelText('Device name')).toHaveValue('My draft');
+    expect(screen.getByLabelText('Public password')).toHaveValue('Unsaved password');
+});
+
+it('preserves the visible-section draft during a background refresh', async () => {
+    const {client} = renderWorkspace('/manage-device?product_id=p1&tab=content');
+    await screen.findByRole('heading', {name: 'Content'});
+    fireEvent.click(screen.getByRole('button', {name: 'Manage'}));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('checkbox', {name: /Upload Video/i}));
+    await act(async () => {
+        client.setQueryData(deviceKeys.product('p1'), normalizeProduct({...product, visibleSections: [Preview.BUSINESS_CARD]}));
+    });
+    expect(within(dialog).getByRole('checkbox', {name: /Upload Video/i})).toHaveAttribute('aria-checked', 'true');
+});
+
+it('shows missing devices and allows retry after a load error', async () => {
+    mockedGetDoc.mockRejectedValueOnce({code: 'permission-denied'});
+    const view = renderWorkspace();
+    expect(await screen.findByText('You do not have permission to manage this device.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: 'Retry'}));
+    expect(await screen.findByRole('heading', {name: 'Overview'})).toBeInTheDocument();
+    view.unmount();
+    renderWorkspace('/manage-device?product_id=missing');
+    expect(await screen.findByText('Device not found.')).toBeInTheDocument();
 });

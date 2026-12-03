@@ -1,3 +1,6 @@
+import {useDeviceUserId} from "../query/client";
+import {useQueryClient} from "@tanstack/react-query";
+import {cacheActivatedDevice, ManagedDevice, useManagedDevices} from "../query/devices";
 import './manage-devices.css'
 import {
     Alert,
@@ -18,7 +21,7 @@ import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import PersonOutlineRoundedIcon from "@mui/icons-material/PersonOutlineRounded";
 import SearchRoundedIcon from "@mui/icons-material/SearchRounded";
 import {getAuth, getIdTokenResult, onAuthStateChanged, signOut} from "firebase/auth";
-import {FormEvent, KeyboardEvent, RefObject, useCallback, useEffect, useRef, useState} from "react";
+import {FormEvent, KeyboardEvent, RefObject, useEffect, useRef, useState} from "react";
 import {useNavigate} from "react-router";
 import {AppButton} from "../components/design-system/AppButton";
 import {FlexPayzLogo} from "../components/design-system/FlexPayzLogo";
@@ -27,19 +30,12 @@ import {LoadingPanel} from "../components/design-system/LoadingPanel";
 import {PageShell} from "../components/design-system/PageShell";
 import {Surface} from "../components/design-system/Surface";
 import {findProductsByUnlockCode, getProductDocument, updateProduct} from "../firestore/repositories/products";
-import {addProductToUser, getUserProfile} from "../firestore/repositories/users";
-import type {Product} from "../control-state";
+import {addProductToUser} from "../firestore/repositories/users";
 import {isSystemAdminClaim, type AuthClaims} from "../admin/roles";
 
 type DashboardMode = 'dashboard' | 'activate';
 type WizardStep = 'code' | 'confirm' | 'success';
 type WizardIssue = 'incomplete' | 'not-found' | 'already-activated' | 'activation-failed' | 'network' | 'permission' | null;
-
-type ManagedDevice = {
-    id: string;
-    type?: string;
-    productType?: string;
-} & Product;
 
 const SUPPORT_URL = 'https://www.flexpayz.se/pages/get-started';
 const ACTIVATION_GUIDE_URL = 'https://www.flexpayz.se/steg-for-steg/';
@@ -47,11 +43,13 @@ const CODE_LENGTH = 6;
 
 export function ManageDevices() {
     const navigate = useNavigate();
-    const [userId, setUserId] = useState('');
-    const [devices, setDevices] = useState<ManagedDevice[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [refreshing, setRefreshing] = useState(false);
-    const [fetchError, setFetchError] = useState('');
+    const userId = useDeviceUserId();
+    const devicesQuery = useManagedDevices(userId);
+    const devices = devicesQuery.data || [];
+    const loading = devicesQuery.isPending;
+    const refreshing = devicesQuery.isFetching && !loading;
+    const [actionError, setActionError] = useState('');
+    const fetchError = actionError || (devicesQuery.error ? getDashboardError((devicesQuery.error as {code?: string}).code) : '');
     const [mode, setMode] = useState<DashboardMode>('dashboard');
     const [search, setSearch] = useState('');
     const [profileAnchor, setProfileAnchor] = useState<null | HTMLElement>(null);
@@ -62,7 +60,6 @@ export function ManageDevices() {
         const auth = getAuth();
         return onAuthStateChanged(auth, (user) => {
             if (user) {
-                setUserId(user.uid);
                 getIdTokenResult(user)
                     .then((token) => {
                         setIsSystemAdmin(isSystemAdminClaim(token.claims as AuthClaims));
@@ -77,52 +74,16 @@ export function ManageDevices() {
         });
     }, [navigate]);
 
-    const loadDevices = useCallback(async (keepExisting = false) => {
-        if (!userId) return;
-        if (keepExisting) {
-            setRefreshing(true);
-        } else {
-            setLoading(true);
-            setDevices([]);
-        }
-        setFetchError('');
-
-        try {
-            const user = await getUserProfile(userId);
-            const productIds = user?.products || [];
-            const productDocs = await Promise.all(
-                productIds.map(async (id: string) => {
-                    const product = await getProductDocument(id);
-                    return product ? {id: product.id, ...product.data} : null;
-                })
-            );
-            setDevices(productDocs.filter(Boolean) as ManagedDevice[]);
-        } catch (error: any) {
-            setFetchError(getDashboardError(error?.code));
-        } finally {
-            setLoading(false);
-            setRefreshing(false);
-        }
-    }, [userId]);
-
-    useEffect(() => {
-        loadDevices();
-    }, [loadDevices]);
-
     const onLogout = () => {
         const auth = getAuth();
         signOut(auth).then(() => {
             navigate('/app');
         }).catch((error) => {
-            setFetchError(getDashboardError(error?.code));
+            setActionError(getDashboardError(error?.code));
         });
     };
 
     const onActivationComplete = (device: ManagedDevice) => {
-        setDevices((currentDevices) => {
-            const withoutExisting = currentDevices.filter((current) => current.id !== device.id);
-            return [...withoutExisting, {...device, activated: true}];
-        });
         setHighlightedDeviceId(device.id);
         setMode('dashboard');
     };
@@ -217,7 +178,7 @@ export function ManageDevices() {
                             <Surface className="devices-error-state" role="alert">
                                 <strong>Couldn’t load your devices</strong>
                                 <p>{fetchError}</p>
-                                <AppButton type="button" variant="contained" className="devices-primary-button" onClick={() => loadDevices()}>
+                                <AppButton type="button" variant="contained" className="devices-primary-button" onClick={() => {setActionError(''); void devicesQuery.refetch();}}>
                                     Retry
                                 </AppButton>
                             </Surface>
@@ -229,7 +190,7 @@ export function ManageDevices() {
                             <EmptyDashboard onAddDevice={() => setMode('activate')}/>
                         )}
 
-                        {!fetchError && !loading && deviceCount > 0 && (
+                        {!loading && deviceCount > 0 && (
                             <>
                                 {showDiscovery && (
                                     <DashboardDiscovery
@@ -380,6 +341,7 @@ function ActivationWizard({
     onComplete: (device: ManagedDevice) => void;
 }) {
     const navigate = useNavigate();
+    const client = useQueryClient();
     const [step, setStep] = useState<WizardStep>('code');
     const [direction, setDirection] = useState<'forward' | 'back' | 'initial'>('initial');
     const [code, setCode] = useState('');
@@ -449,6 +411,7 @@ function ActivationWizard({
             await updateProduct(matchedDevice.id, {activated: true});
             await addProductToUser(userId, matchedDevice.id);
             const activatedDevice = {...matchedDevice, ...latestProduct.data, activated: true};
+            await cacheActivatedDevice(client, userId, activatedDevice);
             setMatchedDevice(activatedDevice);
             setDirection('forward');
             setStep('success');

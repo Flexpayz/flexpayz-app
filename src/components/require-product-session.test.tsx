@@ -1,3 +1,4 @@
+import {QueryClient, useQueryClient} from "@tanstack/react-query";
 import {act, render, screen} from "@testing-library/react";
 import {MemoryRouter, Route, Routes, useLocation} from "react-router-dom";
 import {onAuthStateChanged} from "firebase/auth";
@@ -10,8 +11,10 @@ let publishUser: (user: {uid: string} | null) => void;
 let failAuth: (error: {code: string}) => void;
 const unsubscribe = jest.fn();
 const editorMounted = jest.fn();
+let observedClient: QueryClient;
 
 function Editor() {
+    observedClient = useQueryClient();
     editorMounted();
     return <h1>Product editor</h1>;
 }
@@ -78,4 +81,20 @@ it("leaves public pages accessible without a session", () => {
     renderRoute("/show-product?product_id=example");
     expect(screen.getByText("Public page")).toBeInTheDocument();
     expect(onAuthStateChanged).not.toHaveBeenCalled();
+});
+
+
+it('clears private caches and creates a separate client on account switch and logout', () => {
+    renderRoute();
+    act(() => publishUser({uid: 'first'}));
+    const first = observedClient;
+    first.setQueryData(['private'], 'first account data');
+    act(() => publishUser({uid: 'second'}));
+    expect(observedClient).not.toBe(first);
+    expect(observedClient.getQueryData(['private'])).toBeUndefined();
+    expect(first.getQueryCache().getAll()).toHaveLength(0);
+    const second = observedClient;
+    second.setQueryData(['private'], 'second account data');
+    act(() => publishUser(null));
+    expect(second.getQueryCache().getAll()).toHaveLength(0);
 });
