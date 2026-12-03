@@ -1,14 +1,17 @@
-import {FormEvent, useCallback, useContext, useEffect, useMemo, useRef, useState} from "react";
-import {Box, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField} from "@mui/material";
+import {useQueries, useQueryClient} from "@tanstack/react-query";
+import {Link} from "react-router-dom";
+import {deviceKeys, useManagedProduct, useUpdateManagedProduct} from "../query/devices";
+import {cacheUploadFileMetadata, uploadFileMetadataOptions} from "../query/uploadFiles";
+import {FormEvent, useCallback, useEffect, useMemo, useRef, useState} from "react";
+import {Alert, Box, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField} from "@mui/material";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import DescriptionRoundedIcon from "@mui/icons-material/DescriptionRounded";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
-import {deleteObject, getMetadata, ref} from "firebase/storage";
-import {useNavigate} from "react-router";
+import {deleteObject, ref} from "firebase/storage";
+import {useLocation, useNavigate} from "react-router";
 import {storage} from "../App";
-import {Product, defaultProduct} from "../control-state";
-import {ManageProductContext} from "../contexts";
+import type {Product} from "../firestore/schema/products";
 import {FileUploadField, UploadedFileState} from "./file-upload-field";
 import {AppButton, BackButton, FlexPayzLogo, LoadingPanel, PageShell} from "./design-system";
 import {useResumableFileUpload} from "../useResumableFileUpload";
@@ -27,83 +30,51 @@ import {
     validateDisplayName,
     validatePdfFile,
 } from "../upload-files";
-import {getProductIdFromURL} from "../utils";
 import "../Pages/manager.css";
-import {getProduct, updateProduct} from "../firestore/repositories/products";
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "failed";
 type PageStatus = "loading" | "ready" | "not-found" | "error";
 type MetadataBySlot = Record<UploadFileSlotId, UploadFileMetadataState>;
 type DraftNames = Record<UploadFileFieldName, string>;
 
-const emptyMetadata: MetadataBySlot = {
-    file1: {exists: false},
-    file2: {exists: false},
-    file3: {exists: false},
-};
-
 const AUTOSAVE_DELAY = 1200;
 
 export function UploadFileSettingsWrapper() {
-    const productId = getProductIdFromURL();
-    const [productState, setProductState] = useState<Product>(defaultProduct);
-    const [metadataBySlot, setMetadataBySlot] = useState<MetadataBySlot>(emptyMetadata);
-    const [status, setStatus] = useState<PageStatus>("loading");
-
-    useEffect(() => {
-        let active = true;
-
-        async function loadProductAndFiles() {
-            if (!productId) {
-                setStatus("not-found");
-                return;
-            }
-
-            try {
-                const product = await getProduct(productId);
-                if (!active) return;
-                if (!product) {
-                    setStatus("not-found");
-                    return;
-                }
-
-                const metadata = await loadSlotMetadata(productId);
-                if (!active) return;
-                setProductState(product);
-                setMetadataBySlot(metadata);
-                setStatus("ready");
-            } catch {
-                if (active) setStatus("error");
-            }
-        }
-
-        loadProductAndFiles();
-        return () => {
-            active = false;
-        };
-    }, [productId]);
-
-    return (
-        <ManageProductContext.Provider value={{productState, setProductState, invalidFields: new Map()}}>
-            {status === "ready" ? (
-                <UploadFileSettings metadataBySlot={metadataBySlot} setMetadataBySlot={setMetadataBySlot}/>
-            ) : (
-                <UploadFileEditorState state={status}/>
-            )}
-        </ManageProductContext.Provider>
-    );
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    const product = useManagedProduct(productId);
+    const shownProduct = useRef('');
+    const metadata = useQueries({queries: UPLOAD_FILE_SLOTS.map((slot) => ({
+        ...uploadFileMetadataOptions(productId, slot), enabled: Boolean(product.data),
+    }))});
+    const retry = () => {
+        void product.refetch();
+        metadata.forEach((query) => {if (product.data) void query.refetch();});
+    };
+    if (!productId || product.data === null) return <UploadFileEditorState state="not-found"/>;
+    if (!product.data) return <UploadFileEditorState state={product.isError ? "error" : "loading"} onRetry={retry}/>;
+    if (metadata.some((query) => query.isPending) && shownProduct.current !== productId) return <UploadFileEditorState state="loading"/>;
+    shownProduct.current = productId;
+    const metadataBySlot = Object.fromEntries(UPLOAD_FILE_SLOTS.map((slot, index) => [
+        slot.id, metadata[index].data || {exists: false, error: "unavailable"},
+    ])) as MetadataBySlot;
+    return <>
+        {(product.isError || metadata.some((query) => query.isError)) && <Alert severity="error">
+            Some document data could not be refreshed. Your drafts are still here.
+            <AppButton onClick={retry}>Retry</AppButton>
+        </Alert>}
+        <UploadFileSettings key={productId} productId={productId} productState={product.data} metadataBySlot={metadataBySlot}/>
+    </>;
 }
 
-export function UploadFileSettings({
-    metadataBySlot,
-    setMetadataBySlot,
-}: {
+export function UploadFileSettings({productId, productState, metadataBySlot}: {
+    productId: string;
+    productState: Product;
     metadataBySlot: MetadataBySlot;
-    setMetadataBySlot: (value: MetadataBySlot | ((previous: MetadataBySlot) => MetadataBySlot)) => void;
 }) {
     const navigate = useNavigate();
-    const productId = getProductIdFromURL();
-    const {productState, setProductState} = useContext(ManageProductContext);
+    const client = useQueryClient();
+    const {mutateAsync: saveProduct} = useUpdateManagedProduct();
     const [draftNames, setDraftNames] = useState<DraftNames>(() => getDraftNames(productState));
     const [saveState, setSaveState] = useState<SaveState>("idle");
     const [saveMessage, setSaveMessage] = useState("Autosave on");
@@ -112,105 +83,144 @@ export function UploadFileSettings({
     const [removeError, setRemoveError] = useState("");
     const autosaveTimer = useRef<number | undefined>();
 
-    const readyDocuments = useMemo(() => getReadyUploadFileDocuments(productState, productId || "", metadataBySlot), [metadataBySlot, productId, productState]);
+    const latestDrafts = useRef(draftNames);
+    const dirtyFields = useRef(new Set<UploadFileFieldName>());
+    const revisions = useRef<Record<UploadFileFieldName, number>>({filename1: 0, filename2: 0, filename3: 0});
+    const operationTail = useRef(Promise.resolve());
+    const pendingOperations = useRef(0);
+    const [isWorking, setIsWorking] = useState(false);
+
+    const runOperation = useCallback(async (operation: () => Promise<void>) => {
+        pendingOperations.current += 1;
+        setIsWorking(true);
+        const task = operationTail.current.then(operation);
+        operationTail.current = task.catch(() => undefined);
+        try {await task;} finally {
+            pendingOperations.current -= 1;
+            setIsWorking(pendingOperations.current > 0);
+        }
+    }, []);
+
+    const readyDocuments = useMemo(() => getReadyUploadFileDocuments(productState, productId, metadataBySlot), [metadataBySlot, productId, productState]);
     const readyCount = readyDocuments.length;
     const hasInvalidReadyName = UPLOAD_FILE_SLOTS.some((slot) => metadataBySlot[slot.id].exists && Boolean(validateDisplayName(draftNames[slot.field])));
-    const canSave = saveState !== "saving" && !hasInvalidReadyName;
+    const canSave = !isWorking && !hasInvalidReadyName;
 
     const setDraftName = (field: UploadFileFieldName, value: string) => {
-        setDraftNames((prev) => ({...prev, [field]: value}));
-        setSaveState("dirty");
-        setSaveMessage("Unsaved display names");
+        dirtyFields.current.add(field);
+        revisions.current[field] += 1;
+        latestDrafts.current = {...latestDrafts.current, [field]: value};
+        setDraftNames(latestDrafts.current);
+        if (!pendingOperations.current) {
+            setSaveState("dirty");
+            setSaveMessage("Unsaved display names");
+        }
     };
+
+    const acknowledgeNames = useCallback((payload: Partial<DraftNames>, savedRevisions: Record<UploadFileFieldName, number>) => {
+        const next = {...latestDrafts.current};
+        for (const slot of UPLOAD_FILE_SLOTS) {
+            if (slot.field in payload && revisions.current[slot.field] === savedRevisions[slot.field]) {
+                dirtyFields.current.delete(slot.field);
+                next[slot.field] = payload[slot.field] || "";
+            }
+        }
+        latestDrafts.current = next;
+        setDraftNames(next);
+        const hasDrafts = dirtyFields.current.size > 0;
+        setSaveState(hasDrafts ? "dirty" : "saved");
+        setSaveMessage(hasDrafts ? "Unsaved display names" : "Document names saved");
+    }, []);
 
     const saveNameChanges = useCallback(async (event?: FormEvent) => {
         event?.preventDefault();
         window.clearTimeout(autosaveTimer.current);
-        if (!productId || !canSave) {
+        if (pendingOperations.current) return;
+        if (!canSave) {
             setSaveState("failed");
             setSaveMessage("Fix display names before saving.");
             return;
         }
-
-        const payload = buildUploadFileNameUpdate(draftNames, productState);
-        if (Object.keys(payload).length === 0) {
-            setSaveState("saved");
-            setSaveMessage("No document name changes");
-            return;
-        }
-
-        setSaveState("saving");
-        setSaveMessage("Saving document names");
-        try {
-            await updateProduct(productId, payload);
-            setProductState((prev: Product) => ({...prev, ...payload}));
-            setSaveState("saved");
-            setSaveMessage("Document names saved");
-        } catch {
-            setSaveState("failed");
-            setSaveMessage("Save failed. Your draft is still here.");
-        }
-    }, [canSave, draftNames, productId, productState, setProductState]);
+        await runOperation(async () => {
+            const current = client.getQueryData<Product>(deviceKeys.product(productId)) || productState;
+            const changed = buildUploadFileNameUpdate(latestDrafts.current, current);
+            const payload = Object.fromEntries(Object.entries(changed).filter(([field]) => dirtyFields.current.has(field as UploadFileFieldName))) as Partial<DraftNames>;
+            const snapshot = {...revisions.current};
+            // Unchanged dirty fields (including trimmed reverts) are already saved.
+            const acknowledged = Object.fromEntries(Array.from(dirtyFields.current).map((field) => [field, latestDrafts.current[field].trim()])) as Partial<DraftNames>;
+            setSaveState("saving");
+            setSaveMessage("Saving document names");
+            try {
+                if (Object.keys(payload).length) await saveProduct({id: productId, changes: payload});
+                acknowledgeNames(acknowledged, snapshot);
+            } catch {
+                setSaveState("failed");
+                setSaveMessage("Save failed. Your draft is still here.");
+            }
+        });
+    }, [canSave, productId, productState, client, saveProduct, runOperation, acknowledgeNames]);
 
     useEffect(() => {
-        setDraftNames(getDraftNames(productState));
+        const next = {...latestDrafts.current};
+        for (const slot of UPLOAD_FILE_SLOTS) {
+            if (!dirtyFields.current.has(slot.field)) next[slot.field] = productState[slot.field] || "";
+        }
+        latestDrafts.current = next;
+        setDraftNames(next);
     }, [productState]);
 
     useEffect(() => {
-        if (saveState !== "dirty" || !canSave || !productId) return;
-        window.clearTimeout(autosaveTimer.current);
-        autosaveTimer.current = window.setTimeout(() => {
-            saveNameChanges();
-        }, AUTOSAVE_DELAY);
+        if (saveState !== "dirty" || !canSave) return;
+        autosaveTimer.current = window.setTimeout(() => {void saveNameChanges();}, AUTOSAVE_DELAY);
         return () => window.clearTimeout(autosaveTimer.current);
-    }, [saveState, canSave, productId, saveNameChanges]);
+    }, [draftNames, saveState, canSave, saveNameChanges]);
 
-    const saveSingleName = async (slot: UploadFileSlotDefinition, value: string) => {
-        if (!productId) return;
-        const trimmed = value.trim();
-        const error = validateDisplayName(trimmed);
-        if (error) {
-            setSaveState("failed");
-            setSaveMessage(error);
-            return;
-        }
-
-        await updateProduct(productId, {[slot.field]: trimmed});
-        setProductState((prev: Product) => ({...prev, [slot.field]: trimmed}));
-        setDraftNames((prev) => ({...prev, [slot.field]: trimmed}));
-        setSaveState("saved");
-        setSaveMessage("Document uploaded and named");
-    };
-
-    const refreshSlotMetadata = async (slot: UploadFileSlotDefinition) => {
-        if (!productId) return;
-        const metadata = await getSlotMetadata(productId, slot);
-        setMetadataBySlot((prev) => ({...prev, [slot.id]: metadata}));
+    const saveSingleName = async (slot: UploadFileSlotDefinition, _value: string) => {
+        await runOperation(async () => {
+            const value = latestDrafts.current[slot.field].trim();
+            const error = validateDisplayName(value);
+            if (error) {
+                setSaveState("failed");
+                setSaveMessage(error);
+                return;
+            }
+            const snapshot = {...revisions.current};
+            setSaveState("saving");
+            setSaveMessage("Saving document name");
+            try {
+                await saveProduct({id: productId, changes: {[slot.field]: value}});
+                acknowledgeNames({[slot.field]: value}, snapshot);
+            } catch {
+                setSaveState("failed");
+                setSaveMessage("The document uploaded, but its name could not be saved. Your draft is still here.");
+            }
+        });
     };
 
     const confirmRemove = async () => {
-        if (!productId || !removeSlot || removeState === "removing") return;
+        if (!removeSlot || removeState === "removing") return;
+        const slot = removeSlot;
         setRemoveState("removing");
         setRemoveError("");
-        const storageRef = ref(storage, getUploadFileStoragePath(productId, removeSlot));
-
-        try {
-            await deleteObject(storageRef).catch((error) => {
-                if (error?.code !== "storage/object-not-found") throw error;
-            });
-            await updateProduct(productId, {[removeSlot.field]: ""});
-            setProductState((prev: Product) => ({...prev, [removeSlot.field]: ""}));
-            setDraftNames((prev) => ({...prev, [removeSlot.field]: ""}));
-            setMetadataBySlot((prev) => ({...prev, [removeSlot.id]: {exists: false}}));
-            setRemoveSlot(null);
-            setRemoveState("idle");
-            setSaveMessage("Document removed");
-            setSaveState("saved");
-        } catch {
-            await refreshSlotMetadata(removeSlot);
-            setRemoveState("failed");
-            setRemoveError("Removal did not complete. The current slot state was refreshed; try again.");
-        }
+        await runOperation(async () => {
+            try {
+                await deleteObject(ref(storage, getUploadFileStoragePath(productId, slot))).catch((error) => {
+                    if (error?.code !== "storage/object-not-found") throw error;
+                });
+                // Storage deletion is real even if the subsequent name write fails.
+                await cacheUploadFileMetadata(client, productId, slot.id, {exists: false, error: "missing"});
+                await saveProduct({id: productId, changes: {[slot.field]: ""}});
+                acknowledgeNames({[slot.field]: ""}, {...revisions.current});
+                setRemoveSlot(null);
+                setRemoveState("idle");
+                if (!dirtyFields.current.size) setSaveMessage("Document removed");
+            } catch {
+                // Query failures retain the previous known metadata; never claim deletion on a network error.
+                await client.fetchQuery({...uploadFileMetadataOptions(productId, slot), staleTime: 0}).catch(() => undefined);
+                setRemoveState("failed");
+                setRemoveError("Removal did not complete. Check the slot state and try again.");
+            }
+        });
     };
 
     return (
@@ -222,10 +232,10 @@ export function UploadFileSettings({
                     <p className="workspace-sidebar-kicker">{productState.name || "FlexPayz product"}</p>
                     <h2>Upload Files</h2>
                     <nav>
-                        <a href={`/manage-device?product_id=${productId}`}>Overview</a>
-                        <a href={`/manage-device?product_id=${productId}&tab=content`}>Content</a>
+                        <Link to={`/manage-device?product_id=${productId}`}>Overview</Link>
+                        <Link to={`/manage-device?product_id=${productId}&tab=content`}>Content</Link>
                         <a className="is-active" href="#upload-files-editor">Upload Files <ArrowForwardRoundedIcon fontSize="small"/></a>
-                        <a href={`/manage-device?product_id=${productId}&tab=settings`}>Settings</a>
+                        <Link to={`/manage-device?product_id=${productId}&tab=settings`}>Settings</Link>
                     </nav>
                     <div className="upload-files-count-card">
                         <strong>{readyCount} / 3</strong>
@@ -268,7 +278,7 @@ export function UploadFileSettings({
                                         savedDisplayName={productState[slot.field]}
                                         metadataState={metadataBySlot[slot.id]}
                                         onDisplayNameChange={(value) => setDraftName(slot.field, value)}
-                                        onMetadataChange={(metadata) => setMetadataBySlot((prev) => ({...prev, [slot.id]: metadata}))}
+                                        onMetadataChange={(metadata) => cacheUploadFileMetadata(client, productId, slot.id, metadata)}
                                         onUploadNamed={saveSingleName}
                                         onRemove={() => {
                                             setRemoveSlot(slot);
@@ -330,12 +340,14 @@ function UploadFileSlotCard({
     savedDisplayName: string;
     metadataState: UploadFileMetadataState;
     onDisplayNameChange(value: string): void;
-    onMetadataChange(metadata: UploadFileMetadataState): void;
+    onMetadataChange(metadata: UploadFileMetadataState): Promise<void>;
     onUploadNamed(slot: UploadFileSlotDefinition, value: string): Promise<void>;
     onRemove(): void;
 }) {
     const storagePath = productId ? getUploadFileStoragePath(productId, slot) : "";
     const {state, upload, cancel, retry, reset} = useResumableFileUpload({storagePath, validateFile: validatePdfFile});
+    const latestDisplayName = useRef(displayName);
+    latestDisplayName.current = displayName;
     const hasStorageFile = metadataState.exists;
     const hasSavedName = Boolean(savedDisplayName?.trim());
     const nameError = hasStorageFile ? validateDisplayName(displayName) : null;
@@ -355,10 +367,10 @@ function UploadFileSlotCard({
             customMetadata: {originalName: file.name},
         });
         if (!metadata) return;
-        onMetadataChange({exists: true, metadata});
-        const nextDisplayName = displayName.trim() || file.name;
+        await onMetadataChange({exists: true, metadata});
+        const nextDisplayName = latestDisplayName.current.trim() || file.name;
         onDisplayNameChange(nextDisplayName);
-        if (!displayName.trim()) {
+        if (!latestDisplayName.current.trim()) {
             await onUploadNamed(slot, nextDisplayName);
         }
     };
@@ -402,10 +414,10 @@ function UploadFileSlotCard({
                 onRetry={async () => {
                     const metadata = await retry();
                     if (metadata) {
-                        onMetadataChange({exists: true, metadata});
-                        const nextDisplayName = displayName.trim() || state.fileName || metadata.customMetadata?.originalName || slot.label;
+                        await onMetadataChange({exists: true, metadata});
+                        const nextDisplayName = latestDisplayName.current.trim() || state.fileName || metadata.customMetadata?.originalName || slot.label;
                         onDisplayNameChange(nextDisplayName);
-                        if (!displayName.trim()) {
+                        if (!latestDisplayName.current.trim()) {
                             await onUploadNamed(slot, nextDisplayName);
                         }
                         reset();
@@ -450,7 +462,7 @@ function RemoveFileDialog({
     );
 }
 
-function UploadFileEditorState({state}: {state: PageStatus}) {
+function UploadFileEditorState({state, onRetry}: {state: PageStatus; onRetry?: () => void}) {
     return (
         <PageShell bleed className="upload-files-editor-shell">
             <div className="business-editor-state" role={state === "loading" ? undefined : "alert"}>
@@ -461,6 +473,7 @@ function UploadFileEditorState({state}: {state: PageStatus}) {
                         <FlexPayzLogo/>
                         <h1>{state === "not-found" ? "Device not found" : "Upload Files unavailable"}</h1>
                         <p>Return to My Devices and try again.</p>
+                        {state === "error" && <AppButton onClick={onRetry}>Retry</AppButton>}
                     </>
                 )}
             </div>
@@ -474,20 +487,4 @@ function getDraftNames(product: Product): DraftNames {
         filename2: product.filename2 || "",
         filename3: product.filename3 || "",
     };
-}
-
-async function loadSlotMetadata(productId: string): Promise<MetadataBySlot> {
-    const entries = await Promise.all(
-        UPLOAD_FILE_SLOTS.map(async (slot) => [slot.id, await getSlotMetadata(productId, slot)] as const),
-    );
-    return entries.reduce<MetadataBySlot>((metadata, [slotId, slotMetadata]) => ({...metadata, [slotId]: slotMetadata}), emptyMetadata);
-}
-
-async function getSlotMetadata(productId: string, slot: UploadFileSlotDefinition): Promise<UploadFileMetadataState> {
-    try {
-        const metadata = await getMetadata(ref(storage, getUploadFileStoragePath(productId, slot)));
-        return {exists: true, metadata};
-    } catch (error: any) {
-        return {exists: false, error: error?.code === "storage/object-not-found" ? "missing" : "unavailable"};
-    }
 }
