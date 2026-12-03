@@ -63,7 +63,10 @@ export function useUpdateManagedProduct() {
     return useMutation({
         mutationFn: ({id, changes}: {id: string; changes: ProductUpdateInput}) => updateProduct(id, changes),
         onMutate: ({id}) => cancelDeviceReads(client, id),
-        onSuccess: (_result, {id, changes}) => {
+        onSuccess: async (_result, {id, changes}) => {
+            // Focus/reconnection can start another read while the write is in flight.
+            // Cancel that read too, before publishing the confirmed save.
+            await cancelDeviceReads(client, id);
             patchDeviceCache(client, id, changes as Partial<Product>);
         },
     });

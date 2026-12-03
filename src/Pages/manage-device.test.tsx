@@ -68,6 +68,7 @@ function renderWorkspace(initialEntry = "/manage-device?product_id=p1", client =
                 <Routes>
                     <Route path="/manage-devices" element={<h1>My devices page</h1>}/>
                     <Route path="/manage-device" element={<ManageDevice/>}/>
+                    <Route path="/manage-device/business-card" element={<h1>Business Card editor</h1>}/>
                 </Routes>
             </MemoryRouter>
         </FlexPayzThemeProvider></QueryClientProvider>
@@ -273,4 +274,13 @@ it('shows missing devices and allows retry after a load error', async () => {
     view.unmount();
     renderWorkspace('/manage-device?product_id=missing');
     expect(await screen.findByText('Device not found.')).toBeInTheDocument();
+});
+
+
+it('opens the business card editor through the router while retaining cached product data', async () => {
+    const {client} = renderWorkspace();
+    await screen.findByRole('heading', {name: 'Overview'});
+    fireEvent.click(screen.getByRole('button', {name: 'Edit Business Card'}));
+    expect(await screen.findByRole('heading', {name: 'Business Card editor'})).toBeInTheDocument();
+    expect(client.getQueryData(deviceKeys.product('p1'))).toEqual(expect.objectContaining({name: product.name}));
 });

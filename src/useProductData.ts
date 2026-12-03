@@ -1,3 +1,4 @@
+import {useUpdateManagedProduct} from "./query/devices";
 import VCard from "vcard-creator";
 import {createBusinessCardSaveTrace} from "./business-card-save-diagnostics";
 import {notify} from "./Pages/login-page";
@@ -146,6 +147,7 @@ export function useSaveProductData () {
 }
 
 export function useSaveBusinessCardData() {
+    const {mutateAsync: saveProduct} = useUpdateManagedProduct();
     const {productState} = useContext(ManageProductContext);
     const productId = getProductIdFromURL();
 
@@ -154,7 +156,7 @@ export function useSaveBusinessCardData() {
 
         const payload = serializeBusinessCardUpdate(productState);
         const trace = createBusinessCardSaveTrace("manual", productId, payload);
-        await trace.run("firestore-update", () => updateProduct(productId, payload));
+        await trace.run("firestore-update", () => saveProduct({id: productId, changes: payload}));
 
         const logoURL = await trace.run("logo-lookup", async () => {
             const logoRef = ref(storage, `images/logo-${productId}`);
