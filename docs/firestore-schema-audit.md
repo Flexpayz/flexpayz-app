@@ -198,3 +198,9 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Custom Link consumes the existing public product query's `customLink` field, including its focus/reconnection refresh and shared availability/password gate. No additional query or repository read is needed.
 - Dashboard navigation now uses the router to preserve the same-product cache and unlock. Invalid-link Retry explicitly refetches the public product. Destination changes replace pending redirects; unchanged refreshes leave the redirect timer running, and leaving the page or a failed product refresh cancels it.
 - Existing URL validation, external navigation and English/Swedish/French copy remain in use. No collection, field, schema, rules or write contract changes.
+
+## Shared Contacts query migration
+
+- The authenticated Shared Contacts route now consumes the managed product query, sharing its memory cache with the workspace and refreshing stale data on focus/reconnection. Initial loading, missing products and read failures have explicit states; failed background refreshes retain cached contacts with Retry.
+- Deletion uses the shared non-retrying product mutation and patches product/device-list caches only after success. Confirmation stores normalized contact data, resolves it against the latest cache, and cancels if the contact disappeared or is ambiguous. Pending submissions are guarded; failures retain confirmation for explicit retry. Switching product IDs resets local state.
+- Workspace/contact navigation uses the router and no longer triggers legacy editor invalidation. Existing vCard export and `sharedContacts` array replacement remain unchanged. No schema, collection, ID, rules or public translation changes. Concurrent incoming submissions can still race with array replacement; this migration does not introduce atomic deletion or stable contact IDs.

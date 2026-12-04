@@ -1,3 +1,4 @@
+import {Link} from "react-router-dom";
 import {useQueryClient} from "@tanstack/react-query";
 import {deviceKeys, cancelDeviceReads, useManagedProduct, useManagedPermissions, useUpdateManagedProduct} from "../query/devices";
 import './manager.css';
@@ -259,7 +260,7 @@ function DeviceSidebar({
                 <Tab value="settings" label="Settings"/>
             </Tabs>
             <Box className="device-sidebar-links">
-                <a href={`/manage-device/shared-contacts?product_id=${getProductIdFromURL()}`}>Shared Contacts</a>
+                <Link to={`/manage-device/shared-contacts?product_id=${encodeURIComponent(getProductIdFromURL() || "")}`}>Shared Contacts</Link>
                 <a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Help & support</a>
             </Box>
             <Surface tone="soft" className="device-sidebar-status">
@@ -402,6 +403,7 @@ function DeviceContent({
     onSelectorOpened: () => void;
     onVisibleSectionsSaved: (sections: any[]) => void;
 }) {
+    const navigate = useNavigate();
     const [selectorOpen, setSelectorOpen] = useState(false);
     const professionalSections = permittedSections.filter((section) => section.group === 'professional');
     const personalSections = permittedSections.filter((section) => section.group === 'personal');
@@ -439,7 +441,7 @@ function DeviceContent({
                             <strong>Shared Contacts</strong>
                             <p>Private utility · never shown publicly</p>
                         </Box>
-                        <AppButton href={`/manage-device/shared-contacts?product_id=${productId}`} variant="outlined" className="workspace-secondary-button">Open contacts</AppButton>
+                        <AppButton onClick={() => navigate(`/manage-device/shared-contacts?product_id=${encodeURIComponent(productId)}`)} variant="outlined" className="workspace-secondary-button">Open contacts</AppButton>
                     </Surface>
                 </Box>
                 <ContentSummaryPanel
@@ -1160,8 +1162,7 @@ export function SelectLanguage() {
     );
 }
 
-export function SettingsHeader() {
-    const productId = getProductIdFromURL();
+export function SettingsHeader({productId = getProductIdFromURL() || ""}: {productId?: string} = {}) {
     const navigate = useNavigate();
     return (
         <Box className="editor-settings-header">
