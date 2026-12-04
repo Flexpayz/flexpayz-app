@@ -1,3 +1,4 @@
+import {useNavigate} from "react-router-dom";
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import ArrowOutwardRoundedIcon from "@mui/icons-material/ArrowOutwardRounded";
 import ContentCopyRoundedIcon from "@mui/icons-material/ContentCopyRounded";
@@ -12,11 +13,13 @@ type CustomLinkPublicPageProps = {
     product: Product;
     productId: string;
     fromDashboard?: boolean;
+    onRetry: () => void;
 };
 
 const REDIRECT_DELAY = 900;
 
-export function CustomLinkPublicPage({product, productId, fromDashboard = false}: CustomLinkPublicPageProps) {
+export function CustomLinkPublicPage({product, productId, fromDashboard = false, onRetry}: CustomLinkPublicPageProps) {
+    const navigate = useNavigate();
     const parsedLink = useMemo(() => parseCustomLink(product.customLink), [product.customLink]);
     const [copied, setCopied] = useState(false);
     const redirecting = useRef(false);
@@ -31,6 +34,8 @@ export function CustomLinkPublicPage({product, productId, fromDashboard = false}
     }, [parsedLink.normalizedUrl]);
 
     useEffect(() => {
+        redirecting.current = false;
+        setCopied(false);
         if (!parsedLink.normalizedUrl) return;
         timeoutRef.current = window.setTimeout(redirectNow, REDIRECT_DELAY);
         return () => window.clearTimeout(timeoutRef.current);
@@ -49,7 +54,7 @@ export function CustomLinkPublicPage({product, productId, fromDashboard = false}
     const goBackToContent = () => {
         window.clearTimeout(timeoutRef.current);
         if (fromDashboard && productId) {
-            window.location.href = withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language);
+            navigate(withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language));
             return;
         }
         window.history.back();
@@ -59,7 +64,7 @@ export function CustomLinkPublicPage({product, productId, fromDashboard = false}
         return (
             <div className="custom-link-public-page custom-link-public-error">
                 <DecorativePublicCircles/>
-                <PublicPageHeader productId={productId} fromDashboard={fromDashboard} shareTitle={t("customLink.shareTitle", {name: product.name || "FlexPayz"})}/>
+                <PublicPageHeader productId={productId} fromDashboard={fromDashboard} onBackToDashboard={goBackToContent} shareTitle={t("customLink.shareTitle", {name: product.name || "FlexPayz"})}/>
                 <main className="custom-link-public-error-card" role="alert">
                     <p className="custom-link-public-kicker">{t("customLink.error.kicker")}</p>
                     <h1>{t("customLink.error.title")}</h1>
@@ -72,7 +77,7 @@ export function CustomLinkPublicPage({product, productId, fromDashboard = false}
                         </div>
                     </div>
                     <div className="custom-link-public-actions">
-                        <button type="button" className="custom-link-public-primary" onClick={redirectNow} disabled={!parsedLink.normalizedUrl}>
+                        <button type="button" className="custom-link-public-primary" onClick={onRetry}>
                             {t("customLink.tryAgain")} <ReplayRoundedIcon fontSize="small"/>
                         </button>
                         <button type="button" className="custom-link-public-secondary" onClick={copyDestination} disabled={!parsedLink.normalizedUrl}>
@@ -90,7 +95,7 @@ export function CustomLinkPublicPage({product, productId, fromDashboard = false}
     return (
         <div className="custom-link-public-page">
             <DecorativePublicCircles/>
-            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} shareTitle={t("customLink.shareTitle", {name: product.name || "FlexPayz"})}/>
+            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} onBackToDashboard={goBackToContent} shareTitle={t("customLink.shareTitle", {name: product.name || "FlexPayz"})}/>
             <main className="custom-link-public-layout" aria-live="polite">
                 <section className="custom-link-public-hero">
                     <span className="custom-link-public-icon" aria-hidden="true">↗</span>

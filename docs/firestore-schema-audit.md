@@ -186,3 +186,15 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Public YouTube details use a per-product/video-ID query with the existing metadata helper. Failed details requests retain cached details or show the existing fallback poster; explicit playback remains available with a translated retry message. Changing the video ID resets the player; refreshing unchanged details does not restart playback.
 - Files, songs and video now use router navigation to/from the dashboard, retaining the same-product cache and global password verification. Other public sections remain outside this migration. Audio selection follows slot identity across refreshes and safely resets when its source or selected slot changes; unchanged tracks retain the player instance.
 - Document download/share actions remain user initiated through their existing helpers; media blobs are not cached. No Firestore schemas, readers/writers, Storage paths, validation/rules or public-password security contracts change. Direct Storage access retains the existing privacy limitation. New media retry copy is translated into English, Swedish and French.
+
+## Public journal query migration
+
+- Baby and Adult Journal public previews read through product-keyed TanStack queries backed by the existing journal repositories. The public provider keeps their memory cache separate from authenticated editors and clears it when leaving the public product boundary.
+- Queries mount only after the shared public password gate opens. Dashboard navigation retains cached journal reads; stale queries refresh on window focus/reconnection. Failed reads, including background failures, hide journal content and expose translated Retry. Missing documents still normalize to empty journals.
+- Collections, fields, normalization, write contracts, Security Rules and Storage paths are unchanged.
+
+## Public custom link query integration
+
+- Custom Link consumes the existing public product query's `customLink` field, including its focus/reconnection refresh and shared availability/password gate. No additional query or repository read is needed.
+- Dashboard navigation now uses the router to preserve the same-product cache and unlock. Invalid-link Retry explicitly refetches the public product. Destination changes replace pending redirects; unchanged refreshes leave the redirect timer running, and leaving the page or a failed product refresh cancels it.
+- Existing URL validation, external navigation and English/Swedish/French copy remain in use. No collection, field, schema, rules or write contract changes.
