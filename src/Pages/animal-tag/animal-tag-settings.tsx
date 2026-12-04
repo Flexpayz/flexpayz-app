@@ -1,30 +1,37 @@
-import React, {useContext, useState} from "react";
-import {LoadingScreen, LoadingScreenContext} from "../../components/loading-sreen";
-import {AnimalTagInformationContext, AnimalTagInformationContextProvider} from "./useAnimalTagInformation";
-import {AnimalTagHandlerContext, AnimalTagHandlerContextProvider, useAnimalTagHandler} from "./useAnimalTagHandler";
+import React, {useContext} from "react";
+import {useLocation} from 'react-router';
+import {useQuery} from '@tanstack/react-query';
+import {animalTagOptions} from '../../query/animalTag';
+import {AnimalTagConfig} from './config';
+import {AppButton, LoadingPanel} from '../../components/design-system';
+import {SettingsHeader} from '../manage-device';
+import {AnimalTagInformationContextProvider} from "./useAnimalTagInformation";
+import {AnimalTagHandlerContext, AnimalTagHandlerContextProvider} from "./useAnimalTagHandler";
 import {SaveButton} from "./save-button";
-import {DB_COLLECTIONS, DB_STORAGE} from "../../components/baby-journal-settings";
+import {DB_STORAGE} from "../../components/baby-journal-settings";
 import "./styles.css"
 import {onChangeWrapper} from "../../utils";
-import {InputLabel, Switch, TextField} from "@mui/material";
+import {Alert, InputLabel, Switch, TextField} from "@mui/material";
 import ReactPhoneInput from 'react-phone-input-material-ui';
 import {ProfileUpload} from "../../components/profile-upload";
-import {Navbar} from "./navbar";
+
 
 export function AnimalTagSettingsWrapper() {
-    const [isLoading, setIsLoading] = useState(false)
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    const query = useQuery(animalTagOptions(productId));
+    if (!productId) return <Alert severity="info">Device not found.</Alert>;
+    if (!query.data) return query.isError ? <Alert severity="error">Could not load animal tag. <AppButton onClick={() => void query.refetch()}>Retry</AppButton></Alert> : <LoadingPanel text="Loading animal tag"/>;
     return <div style={{position: "relative", maxWidth: "1000px", margin: "0 auto"}}>
-        <LoadingScreenContext.Provider value={{isLoading, setIsLoading}}>
-            <AnimalTagInformationContextProvider>
-                <AnimalTagHandlerContextProvider>
-                    {isLoading && <LoadingScreen/>}
-                    <Navbar/>
-                    <AnimalTagSettings/>
-                    <AnimalTagSaveButton/>
-                </AnimalTagHandlerContextProvider>
-            </AnimalTagInformationContextProvider>
-        </LoadingScreenContext.Provider>
-    </div>
+        {query.isError && <Alert severity="error">Could not refresh animal tag. Your changes are still here. <AppButton onClick={() => void query.refetch()}>Retry</AppButton></Alert>}
+        <AnimalTagInformationContextProvider key={productId} productId={productId} serverTag={query.data as AnimalTagConfig}>
+            <AnimalTagHandlerContextProvider>
+                <SettingsHeader productId={productId}/>
+                <AnimalTagSettings/>
+                <SaveButton/>
+            </AnimalTagHandlerContextProvider>
+        </AnimalTagInformationContextProvider>
+    </div>;
 }
 
 function AnimalTagSettings() {
@@ -77,9 +84,3 @@ function AnimalTagSettings() {
                    onChange={onChangeWrapper(contact.email)} variant={"outlined"} size={"small"}/>
     </div>
 }
-
-function AnimalTagSaveButton() {
-    const {state, setOriginalState} = useContext(AnimalTagInformationContext)
-    return <SaveButton state={state} setOriginalState={setOriginalState} collection={DB_COLLECTIONS.ANIMAL_TAG}/>
-}
-

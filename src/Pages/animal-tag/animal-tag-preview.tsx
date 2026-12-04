@@ -1,17 +1,20 @@
 import "./preview-styles.css"
-import {useContext} from "react";
-import {AnimalTagInformationContext, AnimalTagInformationContextProvider} from "./useAnimalTagInformation";
+import {useQuery} from '@tanstack/react-query';
+import {useNavigate} from 'react-router';
+import {publicAnimalTagOptions} from '../../query/animalTag';
+import type {AnimalTagConfig} from '../../firestore/schema/animalTag';
+import {Alert} from '@mui/material';
+import {AppButton, LoadingPanel} from '../../components/design-system';
 import {ProfilePicturePreview} from "../../components/home-baby-journal-preview";
 import {notify} from "../login-page";
 import {PublicPageHeader} from "../../components/public-page-header";
-import {usePublicLanguage} from "../../public-i18n";
+import {usePublicLanguage, withPublicLanguageParam} from "../../public-i18n";
 import {enqueueMail} from "../../firestore/repositories/mail";
 
-export function AnimalTagPreview() {
-    const {state} = useContext(AnimalTagInformationContext)
+export function AnimalTagPreview({state, productId, fromDashboard}: {state: AnimalTagConfig; productId: string; fromDashboard: boolean}) {
+    const navigate = useNavigate();
     const {photo, name, breed, age, ownerMessage, contact, weight, height, color, isLost} = state
-    const {t} = usePublicLanguage();
-    const productId = new URLSearchParams(window.location.search).get("product_id") || "";
+    const {t, language} = usePublicLanguage();
     const onSendLocation = async () => {
         let locationLink = ""
         const success = async (position: any) => {
@@ -51,7 +54,7 @@ export function AnimalTagPreview() {
 
 
     return <div className={"animal-tag-preview"}>
-        <PublicPageHeader productId={productId} shareTitle={name || t("section.animalTag.title")}/>
+        <PublicPageHeader productId={productId} fromDashboard={fromDashboard} onBackToDashboard={() => navigate(withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language))} shareTitle={name || t("section.animalTag.title")}/>
         <div className={"frame"}>
             <ProfilePicturePreview asset={photo[0]}/>
             <div className={"name-container"}>
@@ -100,8 +103,10 @@ export function AnimalTagPreview() {
     </div>
 }
 
-export function AnimalTagPreviewWrapper() {
-    return <AnimalTagInformationContextProvider>
-        <AnimalTagPreview/>
-    </AnimalTagInformationContextProvider>
+export function AnimalTagPreviewWrapper({productId, fromDashboard = false}: {productId: string; fromDashboard?: boolean}) {
+    const query = useQuery(publicAnimalTagOptions(productId));
+    const {t} = usePublicLanguage();
+    if (!productId || query.isError) return <Alert severity="error">{t('animal.unavailable')} <AppButton disabled={!productId || query.isFetching} onClick={() => void query.refetch()}>{t('public.retry')}</AppButton></Alert>;
+    if (!query.data) return <LoadingPanel text={t('animal.loading')}/>;
+    return <AnimalTagPreview key={productId} state={query.data} productId={productId} fromDashboard={fromDashboard}/>;
 }
