@@ -1,4 +1,4 @@
-import {useNavigate} from "react-router";
+import {useLocation, useNavigate} from "react-router";
 import {CSSProperties, useEffect, useState} from "react";
 import ChildCareRoundedIcon from "@mui/icons-material/ChildCareRounded";
 import ContactPageRoundedIcon from "@mui/icons-material/ContactPageRounded";
@@ -8,12 +8,10 @@ import MusicNoteRoundedIcon from "@mui/icons-material/MusicNoteRounded";
 import OpenInNewRoundedIcon from "@mui/icons-material/OpenInNewRounded";
 import PetsRoundedIcon from "@mui/icons-material/PetsRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
-import {getDownloadURL, ref} from "firebase/storage";
-import {storage} from "../App";
 import {Preview} from "../preview";
 import './show-product.css'
 import {defaultProduct, Product} from "../control-state";
-import {TextField} from "@mui/material";
+import {Alert, TextField} from "@mui/material";
 import {BabyJournalPreview} from "../components/baby-journal-preview";
 import {AdultJournalPreview} from "../components/adult-journal-preview";
 import { AnimalTagPreviewWrapper} from "./animal-tag/animal-tag-preview";
@@ -27,83 +25,59 @@ import {CustomLinkPublicPage} from "../components/custom-link-public";
 import {UploadFilesPublicPage} from "../components/upload-files-public";
 import {UploadSongsPublicPage} from "../components/upload-songs-public";
 import {UploadVideoPublicPage} from "../components/upload-video-public";
-import {BackButton, FlexPayzLogo} from "../components/design-system";
+import {AppButton, BackButton, FlexPayzLogo} from "../components/design-system";
 import {PublicLanguageProvider, TranslatePublicCopy, usePublicLanguage, withPublicLanguageParam} from "../public-i18n";
 import {PublicLanguagePicker} from "../components/public-page-header";
 import {PublicLoadingPage} from "../components/public-loading-page";
-import {getProduct} from "../firestore/repositories/products";
+import {useQuery, useQueryClient} from "@tanstack/react-query";
+import {Link} from "react-router-dom";
+import {PublicProductQueryProvider, publicProductOptions, publicAssetOptions} from "../query/publicProduct";
 
 export function ShowProduct() {
-    const navigate = useNavigate()
-    const [product, setProduct] = useState<Product>(defaultProduct)
-    const urlParams = new URLSearchParams(window.location.search)
-    const productId = urlParams.get('product_id')
-    const [profileImageURL, setProfileImageURL] = useState('')
-    const [logoImageURL, setLogoImageURL] = useState('')
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    return <PublicProductQueryProvider key={productId}><PublicProductContent productId={productId}/></PublicProductQueryProvider>;
+}
 
-    const [passwordProtected, setPasswordProtected] = useState(false)
-    const [password, setPassword] = useState('')
-    const [loaded, setLoaded] = useState(false)
-    const [loadFailed, setLoadFailed] = useState(false)
+function PublicProductContent({productId}: {productId: string}) {
+    const navigate = useNavigate();
+    const {search} = useLocation();
+    const urlParams = new URLSearchParams(search);
+    const client = useQueryClient();
+    const query = useQuery(publicProductOptions(productId));
+    const product = query.data || defaultProduct;
+    const [password, setPassword] = useState('');
+    const [verifiedPassword, setVerifiedPassword] = useState<string | null>(null);
+    const passwordProtected = product.publicPagePasswordActivated && verifiedPassword !== product.publicPagePassword;
+    const loaded = !productId || !query.isPending;
+    const loadFailed = !productId || query.isError || query.data === null;
     useEffect(() => {
-        (async () => {
-            if (productId) {
-                let productData: Product | null = null;
-                try {
-                    productData = await getProduct(productId);
-                } catch (error) {
-                    console.error("Public product load failed", error);
-                    setLoadFailed(true);
-                    setPasswordProtected(false);
-                    setLoaded(true);
-                    return;
-                }
-                if (productData) {
-                    if (!productData.activated) {
-                        navigate('/app?product_id=' + productId)
-                    }
-                    setProduct((prev: Product) => ({...prev, ...productData}))
-                    if (isPublicProductUnavailable(productData)) {
-                        setPasswordProtected(false);
-                        setLoaded(true);
-                        return;
-                    }
-                    setPasswordProtected(productData.publicPagePasswordActivated)
-                } else {
-                    setLoaded(true)
-                    // navigate('/app')
-                    return;
-                }
-                const imageRef = ref(storage, `images/${productId}`)
-                const logoRef = ref(storage, `images/logo-${productId}`)
-                const [profileUrl, logoUrl] = await Promise.all([
-                    getDownloadURL(imageRef).catch(error => {
-                        if (error.code === 'storage/object-not-found') {
-                            return "";
-                        }
-                        return "";
-                    }),
-                    getDownloadURL(logoRef).catch(error => {
-                        if (error.code === 'storage/object-not-found') {
-                            return "";
-                        }
-                        return "";
-                    }),
-                ]);
-                setProfileImageURL(profileUrl)
-                setLogoImageURL(logoUrl)
-                setLoaded(true)
-            } else {
-                setLoaded(true)
-            }
-        })()
-    }, [])
-
+        if (query.data && !query.data.activated) navigate('/app?product_id=' + encodeURIComponent(productId));
+    }, [query.data, navigate, productId]);
+    // Revocation and password changes immediately gate cached content as well.
+    useEffect(() => {setVerifiedPassword(null); setPassword('');}, [product.publicPagePassword, product.publicPagePasswordActivated]);
+    const visibleSections = loaded ? getVisibleSections(product) : [];
+    const publicRoutingMode = getPublicRoutingMode(visibleSections);
+    const requestedSection = urlParams.get('section') as Preview | null;
+    const opensSectionFromDashboard = publicRoutingMode === 'dashboard' && Boolean(requestedSection && visibleSections.includes(requestedSection));
+    const openedFromDashboard = opensSectionFromDashboard && urlParams.get('from') === 'dashboard';
+    const activePreview = opensSectionFromDashboard ? requestedSection : publicRoutingMode === 'single' ? visibleSections[0] : product.preview;
+    const showSectionDashboard = publicRoutingMode === 'dashboard' && !opensSectionFromDashboard;
+    const openedFromManageDevice = urlParams.get('from') === 'manage-device';
+    const canLoadAssets = Boolean(query.data?.activated) && !loadFailed && !isPublicProductUnavailable(product) && !passwordProtected
+        && publicRoutingMode !== 'empty' && !showSectionDashboard && activePreview === Preview.BUSINESS_CARD;
+    const profile = useQuery({...publicAssetOptions(productId, 'profile'), enabled: canLoadAssets});
+    const logo = useQuery({...publicAssetOptions(productId, 'logo'), enabled: canLoadAssets});
+    const profileImageURL = profile.data || '';
+    const logoImageURL = logo.data || '';
+    const retry = () => {
+        void query.refetch();
+        if (canLoadAssets) {void profile.refetch(); void logo.refetch();}
+    };
     const downloadCV = () => {
-        const documentRef = ref(storage, `documents/${productId}/CV` )
-        getDownloadURL(documentRef)
+        client.fetchQuery(publicAssetOptions(productId, "CV"))
             .then(url => {
-                console.log(url);
+                if (!url) return false;
                 // This can be downloaded directly:
                 const xhr = new XMLHttpRequest();
                 xhr.responseType = 'blob';
@@ -132,29 +106,21 @@ export function ShowProduct() {
         "--color1": product.color1 || '#467083',
         "--color2": product.color2 || "#A3B0B5",
     } as CSSProperties;
-    const visibleSections = loaded ? getVisibleSections(product) : [];
-    const publicRoutingMode = getPublicRoutingMode(visibleSections);
-    const requestedSection = urlParams.get('section') as Preview | null;
-    const opensSectionFromDashboard = publicRoutingMode === 'dashboard' && Boolean(requestedSection && visibleSections.includes(requestedSection));
-    const openedFromDashboard = opensSectionFromDashboard && urlParams.get('from') === 'dashboard';
-    const activePreview = opensSectionFromDashboard
-        ? requestedSection
-        : publicRoutingMode === 'single' ? visibleSections[0] : product.preview;
-    const showSectionDashboard = publicRoutingMode === 'dashboard' && !opensSectionFromDashboard;
-    const openedFromManageDevice = urlParams.get('from') === 'manage-device';
 
     return (
         <PublicLanguageProvider productId={productId || ""} defaultLanguage={product.previewLanguage}>
             <ShowProductView
-                loaded={loaded}
+                loaded={loaded && (!query.data || product.activated)}
                 loadFailed={loadFailed}
+                onRetry={retry}
+                assetError={canLoadAssets && (profile.isError || logo.isError)}
                 product={product}
                 productId={productId || ""}
                 colorsStyle={colorsStyle}
                 passwordProtected={passwordProtected}
                 password={password}
                 setPassword={setPassword}
-                setPasswordProtected={setPasswordProtected}
+                setPasswordProtected={() => setVerifiedPassword(product.publicPagePassword)}
                 publicRoutingMode={publicRoutingMode}
                 showSectionDashboard={showSectionDashboard}
                 visibleSections={visibleSections}
@@ -170,6 +136,8 @@ export function ShowProduct() {
 }
 
 function ShowProductView({
+    onRetry,
+    assetError,
     loaded,
     loadFailed,
     product,
@@ -189,6 +157,8 @@ function ShowProductView({
     logoImageURL,
     downloadCV,
 }: {
+    onRetry: () => void;
+    assetError: boolean;
     loaded: boolean;
     loadFailed: boolean;
     product: Product;
@@ -215,7 +185,7 @@ function ShowProductView({
     }
 
     if (loadFailed) {
-        return <PublicUnavailable/>;
+        return <PublicUnavailable onRetry={onRetry}/>;
     }
 
     if (isPublicProductUnavailable(product)) {
@@ -263,6 +233,7 @@ function ShowProductView({
     }
 
     return (<div style={colorsStyle}>
+        {assetError && <Alert severity="error">{t("public.refresh.failed")} <AppButton onClick={onRetry}>{t("public.retry")}</AppButton></Alert>}
         {loaded && !passwordProtected && publicRoutingMode === 'empty' && <PublicNotConfigured/>}
         {loaded && !passwordProtected && showSectionDashboard && (
             <PublicSectionDashboard
@@ -302,7 +273,7 @@ function ShowProductView({
     </div>)
 }
 
-function PublicUnavailable() {
+function PublicUnavailable({onRetry}: {onRetry: () => void}) {
     const {t} = usePublicLanguage();
 
     return (
@@ -312,6 +283,7 @@ function PublicUnavailable() {
                 <PublicLanguagePicker/>
                 <h1>{t("public.unavailable.title")}</h1>
                 <span>{t("public.unavailable.message")}</span>
+                <AppButton onClick={onRetry}>{t("public.retry")}</AppButton>
             </div>
         </div>
     );
@@ -354,7 +326,8 @@ function PublicSectionDashboard({product, sections, productId, fromManageDevice}
                 <span>{t("public.dashboard.message")}</span>
                 <div className="public-routing-section-list">
                     {visibleDefinitions.map((section) => (
-                        <a
+                        <PublicSectionLink
+                            router={[Preview.BUSINESS_CARD, Preview.UPLOAD_FILE, Preview.UPLOAD_SONGS, Preview.UPLOAD_VIDEO].includes(section.id)}
                             key={section.id}
                             href={withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}&section=${encodeURIComponent(section.id)}&from=dashboard`, language)}
                             className="public-routing-section"
@@ -364,7 +337,7 @@ function PublicSectionDashboard({product, sections, productId, fromManageDevice}
                                 <strong>{getPublicSectionTitle(section.id, t)}</strong>
                                 <small>{getPublicSectionDescription(section.id, t)}</small>
                             </span>
-                        </a>
+                        </PublicSectionLink>
                     ))}
                 </div>
             </div>
@@ -433,4 +406,8 @@ function getPublicSectionIcon(sectionId: Preview) {
         case Preview.ANIMAL_TAG:
             return <PetsRoundedIcon fontSize="small"/>;
     }
+}
+
+function PublicSectionLink({router, href, children, className}: {router: boolean; href: string; children: React.ReactNode; className: string}) {
+    return router ? <Link to={href} className={className}>{children}</Link> : <a href={href} className={className}>{children}</a>;
 }

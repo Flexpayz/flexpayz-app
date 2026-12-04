@@ -6,12 +6,14 @@ import {Languages} from "../languages";
 type PublicPageHeaderProps = {
     productId: string;
     fromDashboard?: boolean;
+    onBackToDashboard?: () => void;
     shareTitle?: string;
     onShareMessage?: (message: string) => void;
 };
 
 export function PublicPageHeader({
     productId,
+    onBackToDashboard,
     fromDashboard = false,
     shareTitle = "FlexPayz public page",
     onShareMessage,
@@ -45,7 +47,7 @@ export function PublicPageHeader({
                 <FlexPayzLogo className="business-public-logo"/>
             </a>
             <div>
-                {fromDashboard && <BackButton aria-label={t("public.back.dashboard")} href={withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language)}/>}
+                {fromDashboard && <BackButton aria-label={t("public.back.dashboard")} href={onBackToDashboard ? undefined : withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language)} onClick={onBackToDashboard}/>}
                 <PublicLanguagePicker/>
                 <button type="button" onClick={sharePage} className="business-public-link public-share-icon-button" aria-label={t("public.header.share")}>
                     <IosShareRoundedIcon fontSize="small"/>

@@ -17,6 +17,10 @@ const languageByCode: Record<PublicLanguageCode, Languages> = {
 
 const publicCopy = {
     [Languages.ENGLISH]: {
+        "public.media.refreshFailed": "Some files could not be refreshed.",
+        "public.video.detailsFailed": "Video details could not be refreshed. You can still try playback.",
+        "public.retry": "Retry",
+        "public.refresh.failed": "Some images could not be refreshed.",
         "public.loading": "Loading public page",
         "public.unavailable.title": "This public page is unavailable.",
         "public.unavailable.message": "The device could not be opened. Check the link or try again later.",
@@ -293,6 +297,10 @@ const publicCopy = {
         "animal.smsContact": "Please contact me for the location",
     },
     [Languages.SWEDISH]: {
+        "public.media.refreshFailed": "Vissa filer kunde inte uppdateras.",
+        "public.video.detailsFailed": "Videoinformationen kunde inte uppdateras. Du kan fortfarande prova att spela upp videon.",
+        "public.retry": "Försök igen",
+        "public.refresh.failed": "Vissa bilder kunde inte uppdateras.",
         "public.loading": "Laddar offentlig sida",
         "public.unavailable.title": "Den offentliga sidan är inte tillgänglig.",
         "public.unavailable.message": "Enheten kunde inte öppnas. Kontrollera länken eller försök igen senare.",
@@ -465,6 +473,10 @@ const publicCopy = {
         "animal.locationSent": "Plats skickad",
     },
     [Languages.FRENCH]: {
+        "public.media.refreshFailed": "Certains fichiers n’ont pas pu être actualisés.",
+        "public.video.detailsFailed": "Les détails de la vidéo n’ont pas pu être actualisés. Vous pouvez toujours essayer de la lire.",
+        "public.retry": "Réessayer",
+        "public.refresh.failed": "Certaines images n’ont pas pu être actualisées.",
         "public.loading": "Chargement de la page publique",
         "public.unavailable.title": "Cette page publique est indisponible.",
         "public.unavailable.message": "L’appareil n’a pas pu être ouvert. Vérifiez le lien ou réessayez plus tard.",
