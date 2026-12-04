@@ -1,8 +1,13 @@
-import {useProductInformation} from "../control-state";
+import {useLocation} from "react-router";
+import {useQueryClient} from "@tanstack/react-query";
+import {deviceKeys, useManagedProduct, useUpdateManagedProduct} from "../query/devices";
+import type {Product} from "../firestore/schema/products";
+import {Alert} from "@mui/material";
+import {AppButton, LoadingPanel} from "./design-system";
 import VCard from "vcard-creator";
 import {SettingsHeader} from "../Pages/manage-device";
 import {normalizeSharedContacts, SharedContact} from "../business-card";
-import {useState} from "react";
+import {useRef, useState} from "react";
 import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import EmailOutlinedIcon from "@mui/icons-material/EmailOutlined";
 import PhoneOutlinedIcon from "@mui/icons-material/PhoneOutlined";
@@ -10,8 +15,6 @@ import NotesRoundedIcon from "@mui/icons-material/NotesRounded";
 import AccessTimeRoundedIcon from "@mui/icons-material/AccessTimeRounded";
 import BusinessRoundedIcon from "@mui/icons-material/BusinessRounded";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
-import {getProductIdFromURL} from "../utils";
-import {updateProduct} from "../firestore/repositories/products";
 
 function Contact({contact, onDelete}: {contact: SharedContact; onDelete: () => void}) {
     const saveContact = () => {
@@ -83,33 +86,62 @@ function Contact({contact, onDelete}: {contact: SharedContact; onDelete: () => v
 }
 
 export function SharedContacts() {
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
+    return <SharedContactsContent key={productId} productId={productId}/>;
+}
 
-    // const {productState} = useContext(ManageProductContext)
-    const {productState, setProductState} = useProductInformation()
-    const productId = getProductIdFromURL();
-    const contacts = normalizeSharedContacts(productState?.sharedContacts)
-    const [contactToDelete, setContactToDelete] = useState<number | null>(null);
+function SharedContactsContent({productId}: {productId: string}) {
+    const query = useManagedProduct(productId);
+    const mutation = useUpdateManagedProduct();
+    const client = useQueryClient();
+    const submitting = useRef(false);
+    const productState = query.data;
+    const contacts = normalizeSharedContacts(productState?.sharedContacts);
+    const [contactToDelete, setContactToDelete] = useState<SharedContact | null>(null);
     const [deleteError, setDeleteError] = useState("");
-    const contactsExist = contacts.length > 0
-    const latestContactDate = getLatestSharedContactDate(contacts)
+    const contactsExist = contacts.length > 0;
+    const latestContactDate = getLatestSharedContactDate(contacts);
 
     const deleteContact = async () => {
-        if (contactToDelete === null || !productId) return;
-
-        const nextContacts = contacts.filter((_, index) => index !== contactToDelete);
-        try {
-            await updateProduct(productId, {sharedContacts: nextContacts});
-            setProductState((current) => ({...current, sharedContacts: nextContacts}));
+        if (!contactToDelete || !productId || submitting.current) return;
+        const latest = client.getQueryData<Product | null>(deviceKeys.product(productId));
+        const latestContacts = normalizeSharedContacts(latest?.sharedContacts);
+        const matching = latestContacts.filter(contact => JSON.stringify(contact) === JSON.stringify(contactToDelete));
+        if (matching.length !== 1) {
             setContactToDelete(null);
-            setDeleteError("");
+            setDeleteError("The contact list changed or contains identical contacts. Please select a contact again.");
+            return;
+        }
+        submitting.current = true;
+        setDeleteError("");
+        try {
+            await mutation.mutateAsync({id: productId, changes: {sharedContacts: latestContacts.filter(contact => contact !== matching[0])}});
+            setContactToDelete(null);
         } catch {
             setDeleteError("Contact could not be deleted. Please try again.");
+        } finally {
+            submitting.current = false;
         }
     };
 
+    if (!productId || !productState) {
+        const missing = !productId || query.data === null;
+        return <div className="settings-page shared-contacts-page">
+            <SettingsHeader productId={productId}/>
+            <main className="shared-contacts-layout">
+                {missing ? <Alert severity="info">Device not found.</Alert> : query.isError ?
+                    <Alert severity="error">Could not load shared contacts. <AppButton onClick={() => void query.refetch()}>Retry</AppButton></Alert> :
+                    <LoadingPanel text="Loading shared contacts"/>}
+            </main>
+        </div>;
+    }
+
     return (<div className="settings-page shared-contacts-page">
-        <SettingsHeader/>
+        <SettingsHeader productId={productId}/>
         <main className="shared-contacts-layout" aria-labelledby="shared-contacts-title">
+            {query.isError && <Alert severity="error">Could not refresh shared contacts. Previously loaded contacts are still shown. <AppButton onClick={() => void query.refetch()}>Retry</AppButton></Alert>}
+            {deleteError && !contactToDelete && <Alert severity="error">{deleteError}</Alert>}
             <section className="shared-contacts-hero">
                 <span className="fp-typography-eyebrow">Shared contacts</span>
                 <h1 id="shared-contacts-title">People who reached out</h1>
@@ -151,10 +183,12 @@ export function SharedContacts() {
                     <div className="shared-contact-list">
                         {contacts.map((contact, index) => (
                             <Contact
-                                key={`${contact.date}-${contact.email}-${contact.phone}-${contact.name}-${contact.company || ""}`}
+                                key={`${JSON.stringify(contact)}-${index}`}
                                 contact={contact}
                                 onDelete={() => {
-                                    setContactToDelete(index);
+                                    if (submitting.current) return;
+                                    mutation.reset();
+                                    setContactToDelete(contact);
                                     setDeleteError("");
                                 }}
                             />
@@ -167,11 +201,11 @@ export function SharedContacts() {
             <div className="shared-contact-confirm-backdrop" role="presentation">
                 <div className="shared-contact-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="shared-contact-delete-title">
                     <h2 id="shared-contact-delete-title">Delete contact card?</h2>
-                    <p>This removes {contacts[contactToDelete]?.name || "this contact"} from your shared contacts. This action cannot be undone.</p>
+                    <p>This removes {contactToDelete.name || "this contact"} from your shared contacts. This action cannot be undone.</p>
                     {deleteError && <p className="shared-contact-delete-error" role="alert">{deleteError}</p>}
                     <div className="shared-contact-confirm-actions">
-                        <button type="button" className="shared-contact-cancel-button" onClick={() => setContactToDelete(null)}>Cancel</button>
-                        <button type="button" className="shared-contact-confirm-delete-button" onClick={deleteContact}>Delete contact</button>
+                        <button type="button" className="shared-contact-cancel-button" disabled={mutation.isPending} onClick={() => setContactToDelete(null)}>Cancel</button>
+                        <button type="button" className="shared-contact-confirm-delete-button" disabled={mutation.isPending} onClick={deleteContact}>{mutation.isPending ? "Deleting…" : "Delete contact"}</button>
                     </div>
                 </div>
             </div>
