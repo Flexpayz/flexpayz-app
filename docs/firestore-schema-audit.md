@@ -211,3 +211,10 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Explicit saves use a non-retrying mutation through `updateAnimalTag`, cancelling in-flight reads before writing and before publishing the confirmed submitted snapshot to the editor cache. Failed saves retain drafts for manual retry. The existing full normalized update payload, collection fields and Storage photo paths are unchanged.
 - The public Animal Tag uses a separate product-keyed query inside the public provider and shared availability/password gate. Loading and failed reads expose translated states; failed background reads hide cached content. Public/editor dashboard navigation uses the router to retain each boundary's cache. Public contact actions and location-mail enqueue behavior are unchanged.
 - No schema, collection, document ID, Security Rules or write contract changes. New public loading/error messages are translated into English, Swedish and French.
+
+## Serial redirect query migration
+
+- `/redirect` reads `serial_numbers/{serialNumber}` through the existing typed repository and a serial-keyed query in an isolated route-local client. Results are fresh for 30 seconds; concurrent reads share a request. Leaving the redirect boundary discards this cache.
+- Loading, absent serial, unknown serial, unassigned product and lookup failures are distinct states. Failures expose explicit Retry; automatic retries, focus refresh and reconnect refresh are disabled. The serial comes from React Router, and switching serials unmounts the previous redirect consumer so late results cannot navigate for the old serial.
+- Navigation runs separately from the query and only once per mounted serial unless explicitly retried after failure. Existing product redirects, Sanitas templates and fallback destinations are preserved, with encoded product IDs. Error messages use centralized English, Swedish and French copy instead of the prior Romanian strings and placeholder support address.
+- No collection, schema, fields, Security Rules or write contracts change.
