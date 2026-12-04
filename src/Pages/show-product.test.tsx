@@ -18,8 +18,9 @@ jest.mock("../App", () => ({
     storage: {},
 }));
 
-jest.mock("./animal-tag/animal-tag-preview", () => ({
-    AnimalTagPreviewWrapper: () => <div>Animal tag</div>,
+
+jest.mock("../components/home-baby-journal-preview", () => ({
+    ProfilePicturePreview: () => <div>Animal photo</div>,
 }));
 
 jest.mock("firebase/firestore", () => ({
@@ -265,8 +266,8 @@ it.each([Preview.UPLOAD_FILE, Preview.UPLOAD_SONGS, Preview.UPLOAD_VIDEO])('gate
     if (section === Preview.UPLOAD_VIDEO) expect(video).toHaveBeenCalledTimes(1);
 });
 
-it.each([Preview.BABY_JOURNAL, Preview.ADULT_JOURNAL])('gates journal reads and caches dashboard navigation for %s', async section => {
-    const journalPath = section === Preview.BABY_JOURNAL ? 'baby_journals/p1' : 'adult_journals/p1';
+it.each([Preview.BABY_JOURNAL, Preview.ADULT_JOURNAL, Preview.ANIMAL_TAG])('gates journal reads and caches dashboard navigation for %s', async section => {
+    const journalPath = section === Preview.BABY_JOURNAL ? 'baby_journals/p1' : section === Preview.ADULT_JOURNAL ? 'adult_journals/p1' : 'animal_tag/p1';
     mockedGetDoc.mockImplementation(async (reference: any) => snap(reference.path === journalPath ? {name: 'Public journal'} : {
         ...publicProduct, visibleSections: [Preview.BUSINESS_CARD, section], publicPagePasswordActivated: true, publicPagePassword: 'secret',
     }) as any);
@@ -277,7 +278,7 @@ it.each([Preview.BABY_JOURNAL, Preview.ADULT_JOURNAL])('gates journal reads and 
     await screen.findAllByText('Public journal');
     fireEvent.click(screen.getAllByRole('button', {name: 'Back to content dashboard'})[0]);
     await screen.findByText('Choose what you want to open.');
-    fireEvent.click(screen.getByRole('link', {name: section === Preview.BABY_JOURNAL ? /Baby Journal/ : /Adult Journal/}));
+    fireEvent.click(screen.getByRole('link', {name: section === Preview.BABY_JOURNAL ? /Baby Journal/ : section === Preview.ADULT_JOURNAL ? /Adult Journal/ : /Animal Tag/}));
     await screen.findAllByText('Public journal');
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
     expect(mockedGetDoc).toHaveBeenCalledTimes(2);

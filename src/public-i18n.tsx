@@ -289,6 +289,8 @@ const publicCopy = {
         "animal.call": "CALL",
         "animal.sms": "SMS",
         "animal.sendLocation": "Send location",
+        "animal.loading": "Loading animal tag",
+        "animal.unavailable": "Animal tag unavailable. Please try again.",
         "animal.locationSent": "Location sent",
         "animal.emailSubject": "{name} was found by Flexpayz!",
         "animal.emailText": "Here is the location of your pet: {location}",
@@ -470,6 +472,8 @@ const publicCopy = {
         "animal.contact": "Kontakt",
         "animal.call": "RING",
         "animal.sendLocation": "Skicka plats",
+        "animal.loading": "Laddar djurtagg",
+        "animal.unavailable": "Djurtaggen är inte tillgänglig. Försök igen.",
         "animal.locationSent": "Plats skickad",
     },
     [Languages.FRENCH]: {
@@ -646,6 +650,8 @@ const publicCopy = {
         "animal.contact": "Contact",
         "animal.call": "APPELER",
         "animal.sendLocation": "Envoyer la position",
+        "animal.loading": "Chargement de la fiche de l’animal",
+        "animal.unavailable": "La fiche de l’animal est indisponible. Veuillez réessayer.",
         "animal.locationSent": "Position envoyée",
     },
 };

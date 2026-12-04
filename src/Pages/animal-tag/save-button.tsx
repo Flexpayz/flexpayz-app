@@ -1,28 +1,14 @@
-import {getProductIdFromURL} from "../../utils";
-import {notify} from "../login-page";
-import {DB_COLLECTIONS} from "../../components/baby-journal-settings";
-import "./save-button.css"
-import {updateAnimalTag} from "../../firestore/repositories/animalTags";
+import {useContext} from 'react';
+import {Alert} from '@mui/material';
+import {AppButton} from '../../components/design-system';
+import {AnimalTagInformationContext} from './useAnimalTagInformation';
 
-interface SaveButtonProps {
-    state: any,
-    setOriginalState: any,
-    collection: DB_COLLECTIONS
-}
-
-export function SaveButton({collection, setOriginalState, state}: SaveButtonProps) {
-    const productId = getProductIdFromURL()
-    const onSave = async () => {
-        if (productId) {
-            if (collection === DB_COLLECTIONS.ANIMAL_TAG) {
-                await updateAnimalTag(productId, state)
-            }
-            notify('Saved modifications')
-            setOriginalState(state)
-        }
-    }
-
-    return <div className={"save-button-wrapper"} onClick={onSave}>
-        SAVE
-    </div>
+export function SaveButton() {
+    const {state, originalState, save, saving, saveError, saved} = useContext(AnimalTagInformationContext);
+    const dirty = JSON.stringify(state) !== JSON.stringify(originalState);
+    return <div>
+        {saveError && <Alert severity="error">{saveError}</Alert>}
+        <p role="status">{saving ? 'Saving animal tag…' : dirty ? 'Unsaved changes' : saved ? 'Animal tag saved' : 'No unsaved changes'}</p>
+        <AppButton variant="contained" onClick={() => void save()} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save animal tag'}</AppButton>
+    </div>;
 }
