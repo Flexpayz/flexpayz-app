@@ -218,3 +218,10 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Loading, absent serial, unknown serial, unassigned product and lookup failures are distinct states. Failures expose explicit Retry; automatic retries, focus refresh and reconnect refresh are disabled. The serial comes from React Router, and switching serials unmounts the previous redirect consumer so late results cannot navigate for the old serial.
 - Navigation runs separately from the query and only once per mounted serial unless explicitly retried after failure. Existing product redirects, Sanitas templates and fallback destinations are preserved, with encoded product IDs. Error messages use centralized English, Swedish and French copy instead of the prior Romanian strings and placeholder support address.
 - No collection, schema, fields, Security Rules or write contracts change.
+
+## Device activation mutation migration
+
+- Code verification and confirmed activation now use separate TanStack mutations in the authenticated device boundary. Both are explicitly triggered, never automatically retried or queued by TanStack while offline, and remove unused mutation records immediately. Unlock-code lookups are not stored in query keys or a reusable query cache.
+- Confirmation still rereads the product through the typed repository, rejects missing/already-activated products, then writes `activated: true` and adds the product to the user's existing array. Only completion of both writes publishes success and patches the product/device-list caches through the existing activation cache helper.
+- The wizard uses mutation pending states with synchronous duplicate-submit guards, ignores results after unmount, and prevents changing confirmation targets during activation. Errors retain explicit recovery actions.
+- No collections, schemas, fields, ownership rules or write ordering change. The two existing writes remain non-atomic: a membership failure after the product write can leave partial activation and requires the existing recovery/support path; this migration does not introduce rollback or ownership changes.

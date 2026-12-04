@@ -1,5 +1,5 @@
 import {DeviceQueryProvider} from "../query/client";
-import {fireEvent, render, screen, waitFor} from "@testing-library/react";
+import {act, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import {MemoryRouter, Route, Routes} from "react-router-dom";
 import {useState} from "react";
 import {getIdTokenResult, onAuthStateChanged, signOut} from "firebase/auth";
@@ -255,4 +255,38 @@ describe("ManageDevices activation wizard", () => {
         expect(await screen.findByRole("heading", {name: "My devices"})).toBeInTheDocument();
         expect(mockedUpdateDoc).not.toHaveBeenCalled();
     });
+});
+
+it("prevents duplicate activation and changing the code while activation is pending", async () => {
+    mockedGetDocs.mockResolvedValue(querySnap([{id: "p4", data: products.p4}]) as any);
+    let complete!: () => void;
+    mockedUpdateDoc.mockImplementationOnce(() => new Promise<void>(resolve => {complete = resolve;}));
+    renderManageDevices();
+    fireEvent.click(await screen.findByRole("button", {name: "Add a device"}));
+    fireEvent.change(screen.getByLabelText("Activation code"), {target: {value: "A7C9F2"}});
+    fireEvent.click(screen.getByRole("button", {name: "Continue"}));
+    const activate = await screen.findByRole("button", {name: "Activate this device"});
+    fireEvent.click(activate); fireEvent.click(activate);
+    await waitFor(() => expect(mockedUpdateDoc).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", {name: "Use a different code"})).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", {name: "Back to activation code"}));
+    expect(screen.getByRole("heading", {name: "Confirm your product."})).toBeInTheDocument();
+    await act(async () => complete());
+    await screen.findByRole("heading", {name: "Your device is ready."});
+    expect(mockedUpdateDoc).toHaveBeenCalledTimes(2);
+});
+
+it("ignores a code lookup completed after the wizard is closed", async () => {
+    let complete!: (value: any) => void;
+    mockedGetDocs.mockImplementationOnce(() => new Promise(resolve => {complete = resolve;}));
+    renderManageDevices();
+    fireEvent.click(await screen.findByRole("button", {name: "Add a device"}));
+    fireEvent.change(screen.getByLabelText("Activation code"), {target: {value: "A7C9F2"}});
+    fireEvent.click(screen.getByRole("button", {name: "Continue"}));
+    await waitFor(() => expect(mockedGetDocs).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getAllByRole("button", {name: "Cancel activation"})[0]);
+    await act(async () => complete(querySnap([{id: "p4", data: products.p4}])));
+    expect(screen.getByRole("heading", {name: "My devices"})).toBeInTheDocument();
+    expect(screen.queryByRole("heading", {name: "Confirm your product."})).not.toBeInTheDocument();
+    expect(mockedUpdateDoc).not.toHaveBeenCalled();
 });

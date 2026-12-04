@@ -1,6 +1,6 @@
 import {useDeviceUserId} from "../query/client";
-import {useQueryClient} from "@tanstack/react-query";
-import {cacheActivatedDevice, ManagedDevice, useManagedDevices} from "../query/devices";
+import {useActivateDevice, useVerifyDeviceCode} from "../query/deviceActivation";
+import {ManagedDevice, useManagedDevices} from "../query/devices";
 import './manage-devices.css'
 import {
     Alert,
@@ -29,8 +29,6 @@ import {BackButton} from "../components/design-system/BackButton";
 import {LoadingPanel} from "../components/design-system/LoadingPanel";
 import {PageShell} from "../components/design-system/PageShell";
 import {Surface} from "../components/design-system/Surface";
-import {findProductsByUnlockCode, getProductDocument, updateProduct} from "../firestore/repositories/products";
-import {addProductToUser} from "../firestore/repositories/users";
 import {isSystemAdminClaim, type AuthClaims} from "../admin/roles";
 
 type DashboardMode = 'dashboard' | 'activate';
@@ -341,14 +339,18 @@ function ActivationWizard({
     onComplete: (device: ManagedDevice) => void;
 }) {
     const navigate = useNavigate();
-    const client = useQueryClient();
+    const verification = useVerifyDeviceCode();
+    const activation = useActivateDevice(userId);
+    const busy = useRef(false);
+    const mounted = useRef(true);
+    useEffect(() => {mounted.current = true; return () => {mounted.current = false;};}, []);
     const [step, setStep] = useState<WizardStep>('code');
     const [direction, setDirection] = useState<'forward' | 'back' | 'initial'>('initial');
     const [code, setCode] = useState('');
     const [matchedDevice, setMatchedDevice] = useState<ManagedDevice | null>(null);
     const [issue, setIssue] = useState<WizardIssue>(null);
-    const [loading, setLoading] = useState(false);
-    const [activationLoading, setActivationLoading] = useState(false);
+    const loading = verification.isPending;
+    const activationLoading = activation.isPending;
     const [liveMessage, setLiveMessage] = useState('');
     const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -358,69 +360,50 @@ function ActivationWizard({
 
     const verifyCode = async (event?: FormEvent) => {
         event?.preventDefault();
-        if (loading) return;
+        if (busy.current) return;
         if (code.length < CODE_LENGTH) {
             setIssue('incomplete');
             return;
         }
 
-        setLoading(true);
+        busy.current = true;
         setIssue(null);
         setLiveMessage('Verifying activation code.');
         try {
-            const found = (await findProductsByUnlockCode(code)).map((productDoc) => ({id: productDoc.id, ...productDoc.data}));
-            const product = found[0];
-            if (!product) {
-                setIssue('not-found');
-                setLiveMessage('Activation code was not found.');
-                return;
-            }
-            if (product.activated) {
-                setIssue('already-activated');
-                setLiveMessage('Product is already activated.');
-                return;
-            }
+            const product = await verification.mutateAsync(code);
+            if (!mounted.current) return;
             setMatchedDevice(product);
             setDirection('forward');
             setStep('confirm');
             setLiveMessage('Product found. Confirm before activating.');
         } catch (error: any) {
+            if (!mounted.current) return;
             setIssue(mapWizardIssue(error?.code, 'not-found'));
             setLiveMessage('Activation code could not be verified.');
         } finally {
-            setLoading(false);
+            busy.current = false;
         }
     };
 
     const activateDevice = async () => {
-        if (!matchedDevice || !userId || activationLoading) return;
-        setActivationLoading(true);
+        if (!matchedDevice || !userId || busy.current) return;
+        busy.current = true;
         setIssue(null);
         setLiveMessage('Activating device.');
 
         try {
-            const latestProduct = await getProductDocument(matchedDevice.id);
-            if (!latestProduct) {
-                setIssue('not-found');
-                return;
-            }
-            if (latestProduct.data.activated) {
-                setIssue('already-activated');
-                return;
-            }
-            await updateProduct(matchedDevice.id, {activated: true});
-            await addProductToUser(userId, matchedDevice.id);
-            const activatedDevice = {...matchedDevice, ...latestProduct.data, activated: true};
-            await cacheActivatedDevice(client, userId, activatedDevice);
+            const activatedDevice = await activation.mutateAsync(matchedDevice);
+            if (!mounted.current) return;
             setMatchedDevice(activatedDevice);
             setDirection('forward');
             setStep('success');
             setLiveMessage('Activation complete.');
         } catch (error: any) {
+            if (!mounted.current) return;
             setIssue(mapWizardIssue(error?.code, 'activation-failed'));
             setLiveMessage('Activation failed.');
         } finally {
-            setActivationLoading(false);
+            busy.current = false;
         }
     };
 
@@ -449,6 +432,8 @@ function ActivationWizard({
                         <FlexPayzLogo className="devices-logo"/>
                         {step === 'confirm' ? (
                             <BackButton aria-label="Back to activation code" onClick={() => {
+                                if (busy.current) return;
+                                verification.reset(); activation.reset();
                                 setDirection('back');
                                 setStep('code');
                                 setMatchedDevice(null);
@@ -470,7 +455,7 @@ function ActivationWizard({
                                     <CodeStep
                                         headingRef={headingRef}
                                         code={code}
-                                        onCode={setCode}
+                                        onCode={(value) => {if (!busy.current) {verification.reset(); setCode(value);}}}
                                         onSubmit={verifyCode}
                                         loading={loading}
                                         issue={issue}
@@ -487,6 +472,8 @@ function ActivationWizard({
                                         issue={issue}
                                         onActivate={activateDevice}
                                         onDifferentCode={() => {
+                                            if (busy.current) return;
+                                            verification.reset(); activation.reset();
                                             setDirection('back');
                                             setStep('code');
                                             setMatchedDevice(null);
@@ -654,7 +641,7 @@ function ConfirmStep({
                 >
                     Activate this device
                 </AppButton>
-                <AppButton type="button" variant="outlined" className="devices-secondary-button" onClick={onDifferentCode}>
+                <AppButton type="button" variant="outlined" className="devices-secondary-button" disabled={loading} onClick={onDifferentCode}>
                     Use a different code
                 </AppButton>
             </Stack>
@@ -918,12 +905,14 @@ function getStepState(activeStep: WizardStep, step: WizardStep) {
 }
 
 function getDashboardError(code?: string) {
+    if (code === 'not-found' || code === 'already-activated') return code;
     if (code === 'permission-denied') return 'Your session may have expired. Please sign in again.';
     if (code === 'unavailable') return 'Network unavailable. Please try again.';
     return 'We could not load your devices. Please try again.';
 }
 
 function mapWizardIssue(code: string | undefined, fallback: WizardIssue) {
+    if (code === 'not-found' || code === 'already-activated') return code;
     if (code === 'permission-denied') return 'permission';
     if (code === 'unavailable' || code === 'deadline-exceeded') return 'network';
     return fallback;
