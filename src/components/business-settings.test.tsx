@@ -1,3 +1,5 @@
+import * as businessCard from '../business-card';
+import {businessCardImageKey, businessCardImageOptions, cacheBusinessCardImage} from '../query/businessCardImages';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react';
 import {focusManager, QueryClientProvider} from '@tanstack/react-query';
 import {MemoryRouter} from 'react-router-dom';
@@ -12,7 +14,11 @@ import {FlexPayzThemeProvider} from '../theme';
 jest.mock('../App', () => ({storage: {}}));
 jest.mock('../Pages/login-page', () => ({notify: jest.fn()}));
 jest.mock('./baby-journal-settings', () => ({DB_STORAGE: {IMAGES: 'images'}}));
-jest.mock('./image-asset-upload', () => ({ImageAssetUpload: () => null}));
+jest.mock('./image-asset-upload', () => ({ImageAssetUpload: ({value, onChange, label}: any) => <div>
+    {value[0] && <img alt={label} src={value[0].url}/>}
+    <button type="button" onClick={() => onChange([{name: label, url: 'https://files.example/new-' + label}])}>Replace {label}</button>
+    <button type="button" onClick={() => onChange([])}>Remove {label}</button>
+</div>}));
 jest.mock('../business-card-save-diagnostics', () => ({
     createBusinessCardSaveTrace: () => ({run: (_stage: string, operation: () => unknown) => operation()}),
 }));
@@ -43,7 +49,7 @@ beforeEach(() => {
     (getDownloadURL as jest.Mock).mockRejectedValue({code: 'storage/object-not-found'});
     (uploadBytes as jest.Mock).mockResolvedValue({});
 });
-afterEach(() => {client.clear(); focusManager.setFocused(undefined); jest.useRealTimers();});
+afterEach(() => {client.clear(); focusManager.setFocused(undefined); jest.useRealTimers(); jest.restoreAllMocks();});
 
 it('opens immediately from the workspace cache and preserves the product ID in navigation', async () => {
     editor();
@@ -177,4 +183,63 @@ it('preserves a revert to the original value while a different value is being sa
     await advance();
     expect(screen.getByLabelText('First name')).toHaveValue('Alice');
     expect(updateProduct).toHaveBeenLastCalledWith('p1', expect.objectContaining({firstName: 'Alice'}));
+});
+
+it('reuses cached profile and logo URLs, including during vCard generation', async () => {
+    client.setQueryData(businessCardImageKey('p1', 'profile'), 'https://files.example/profile.jpg');
+    client.setQueryData(businessCardImageKey('p1', 'logo'), 'https://files.example/logo.jpg');
+    const build = jest.spyOn(businessCard, 'buildBusinessVCard');
+    const view = editor();
+    expect(screen.getByAltText('Profile photo')).toHaveAttribute('src', 'https://files.example/profile.jpg');
+    expect(screen.getByAltText('Company logo')).toHaveAttribute('src', 'https://files.example/logo.jpg');
+    fireEvent.click(screen.getByRole('button', {name: 'Save changes'})); await screen.findAllByText('Changes saved');
+    expect(build).toHaveBeenCalledWith(expect.anything(), 'https://files.example/logo.jpg');
+    expect(getDownloadURL).not.toHaveBeenCalled();
+    view.unmount(); editor(); expect(getDownloadURL).not.toHaveBeenCalled();
+});
+it('retains cached images after focus failures and retries without submitting the form', async () => {
+    client.setQueryData(businessCardImageKey('p1', 'profile'), 'https://files.example/profile.jpg');
+    client.setQueryData(businessCardImageKey('p1', 'logo'), 'https://files.example/logo.jpg'); editor();
+    (getDownloadURL as jest.Mock).mockRejectedValue({code: 'storage/unauthorized'});
+    await act(async () => {await client.invalidateQueries({queryKey: ['managed-business-card-image'], refetchType: 'none'}); focusManager.setFocused(false); focusManager.setFocused(true);});
+    await screen.findByRole('button', {name: 'Retry photo'}); await screen.findByRole('button', {name: 'Retry logo'});
+    expect(screen.getByAltText('Profile photo')).toHaveAttribute('src', 'https://files.example/profile.jpg');
+    (getDownloadURL as jest.Mock).mockRejectedValue({code: 'storage/object-not-found'});
+    fireEvent.click(screen.getByRole('button', {name: 'Retry photo'}));
+    await waitFor(() => expect(screen.queryByAltText('Profile photo')).not.toBeInTheDocument());
+    expect(updateProduct).not.toHaveBeenCalled(); expect(uploadBytes).not.toHaveBeenCalled();
+});
+it('shares replacement and removal results with vCard saving', async () => {
+    client.setQueryData(businessCardImageKey('p1', 'profile'), '');
+    client.setQueryData(businessCardImageKey('p1', 'logo'), 'https://files.example/old.jpg');
+    const build = jest.spyOn(businessCard, 'buildBusinessVCard'); editor();
+    fireEvent.click(screen.getByRole('button', {name: 'Replace Company logo'}));
+    await waitFor(() => expect(screen.getByAltText('Company logo')).toHaveAttribute('src', 'https://files.example/new-Company logo'));
+    fireEvent.click(screen.getByRole('button', {name: 'Save changes'})); await screen.findAllByText('Changes saved');
+    expect(build).toHaveBeenLastCalledWith(expect.anything(), 'https://files.example/new-Company logo');
+    fireEvent.click(screen.getByRole('button', {name: 'Remove Company logo'}));
+    await waitFor(() => expect(screen.queryByAltText('Company logo')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', {name: 'Save changes'}));
+    await waitFor(() => expect(build).toHaveBeenLastCalledWith(expect.anything(), ''));
+    expect(getDownloadURL).not.toHaveBeenCalled();
+});
+it.each(['profile', 'logo'] as const)('rejects late reads after a successful %s image change', async image => {
+    let complete!: (url: string) => void;
+    (getDownloadURL as jest.Mock).mockImplementationOnce(() => new Promise<string>(resolve => {complete = resolve;}));
+    const pending = client.fetchQuery(businessCardImageOptions('p1', image)).catch(() => undefined);
+    cacheBusinessCardImage(client, 'p1', image, 'https://files.example/new.jpg');
+    complete('https://files.example/old.jpg'); await pending;
+    expect(client.getQueryData(businessCardImageKey('p1', image))).toBe('https://files.example/new.jpg');
+    cacheBusinessCardImage(client, 'p1', image, '');
+    expect(await client.fetchQuery(businessCardImageOptions('p1', image))).toBe('');
+});
+it('refreshes a stale logo before generating the vCard', async () => {
+    client.setQueryData(businessCardImageKey('p1', 'profile'), '');
+    client.setQueryData(businessCardImageKey('p1', 'logo'), 'https://files.example/old.jpg');
+    const build = jest.spyOn(businessCard, 'buildBusinessVCard'); editor();
+    await act(async () => {await client.invalidateQueries({queryKey: businessCardImageKey('p1', 'logo'), refetchType: 'none'});});
+    (getDownloadURL as jest.Mock).mockResolvedValue('https://files.example/latest.jpg');
+    fireEvent.click(screen.getByRole('button', {name: 'Save changes'})); await screen.findAllByText('Changes saved');
+    expect(build).toHaveBeenLastCalledWith(expect.anything(), 'https://files.example/latest.jpg');
+    expect(getDownloadURL).toHaveBeenCalledTimes(1);
 });
