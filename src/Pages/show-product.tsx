@@ -254,6 +254,7 @@ function ShowProductView({
             />}
         {loaded && !passwordProtected && !showSectionDashboard && activePreview === Preview.CUSTOM_LINK &&
             <CustomLinkPublicPage
+                onRetry={onRetry}
                 product={product}
                 productId={productId}
                 fromDashboard={openedFromDashboard}
@@ -327,7 +328,7 @@ function PublicSectionDashboard({product, sections, productId, fromManageDevice}
                 <div className="public-routing-section-list">
                     {visibleDefinitions.map((section) => (
                         <PublicSectionLink
-                            router={[Preview.BUSINESS_CARD, Preview.UPLOAD_FILE, Preview.UPLOAD_SONGS, Preview.UPLOAD_VIDEO].includes(section.id)}
+                            router={[Preview.CUSTOM_LINK, Preview.BUSINESS_CARD, Preview.UPLOAD_FILE, Preview.UPLOAD_SONGS, Preview.UPLOAD_VIDEO, Preview.BABY_JOURNAL, Preview.ADULT_JOURNAL].includes(section.id)}
                             key={section.id}
                             href={withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}&section=${encodeURIComponent(section.id)}&from=dashboard`, language)}
                             className="public-routing-section"

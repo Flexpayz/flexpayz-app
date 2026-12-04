@@ -1,3 +1,5 @@
+import {useQuery} from '@tanstack/react-query';
+import {useNavigate} from 'react-router-dom';
 import {useEffect, useMemo, useRef, useState} from "react";
 import type {RefObject} from "react";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
@@ -11,14 +13,13 @@ import {
     getDatedMilestones,
     getLatestSleepEntry,
     healthCategories,
-    normalizeBabyJournal,
     sortJournalDateKeysNewestFirst,
 } from "../baby-journal";
 import {BabyJournalInformation} from "./baby-journal-settings";
-import {BackButton, LoadingPanel} from "./design-system";
+import {AppButton, BackButton, LoadingPanel} from "./design-system";
 import {PublicPageHeader} from "./public-page-header";
 import {usePublicLanguage, withPublicLanguageParam} from "../public-i18n";
-import {getBabyJournal} from "../firestore/repositories/journals";
+import {publicBabyJournalOptions} from "../query/publicJournals";
 
 type PublicTab = "home" | "health";
 
@@ -31,33 +32,14 @@ export function BabyJournalPreview({
     productId?: string;
     fromDashboard?: boolean;
 }) {
-    const [journal, setJournal] = useState<BabyJournalInformation | null>(null);
-    const [state, setState] = useState<"loading" | "ready" | "empty" | "error">("loading");
+    const journalQuery = useQuery(publicBabyJournalOptions(productId || ""));
+    const state = !productId || journalQuery.isError ? "error" : journalQuery.isPending ? "loading" : "ready";
     const [activeTab, setActiveTab] = useState<PublicTab>("home");
     const headingRef = useRef<HTMLHeadingElement | null>(null);
     const {language, t} = usePublicLanguage();
 
-    useEffect(() => {
-        let active = true;
-        async function loadJournal() {
-            if (!productId) {
-                setState("error");
-                return;
-            }
-            try {
-                const normalized = await getBabyJournal(productId);
-                if (!active) return;
-                setJournal(normalized);
-                setState("ready");
-            } catch {
-                if (active) setState("error");
-            }
-        }
-        loadJournal();
-        return () => {
-            active = false;
-        };
-    }, [productId]);
+    const navigate = useNavigate();
+    const backToDashboard = () => navigate(withPublicLanguageParam(`/show-product?product_id=${productId}`, language));
 
     useEffect(() => {
         headingRef.current?.focus();
@@ -74,17 +56,17 @@ export function BabyJournalPreview({
     if (state === "error") {
         return (
             <div className="baby-journal-public-page">
-                <PublicState title={t("journal.unavailable")} message={t("journal.refresh")}/>
+                <PublicState title={t("journal.unavailable")} message={t("journal.refresh")} onRetry={() => void journalQuery.refetch()} retrying={!productId || journalQuery.isFetching}/>
             </div>
         );
     }
 
-    const safeJournal = journal || normalizeBabyJournal({});
+    const safeJournal = journalQuery.data!;
 
     return (
         <section className="baby-journal-public-page" aria-label={t("journal.babyAria")}>
             <div className="baby-journal-public-circles" aria-hidden="true"><span/><span/></div>
-            <PublicPageHeader productId={productId || ""} fromDashboard={fromDashboard} shareTitle={`${safeJournal.name || product?.name || t("section.babyJournal.title")}`}/>
+            <PublicPageHeader productId={productId || ""} fromDashboard={fromDashboard} onBackToDashboard={backToDashboard} shareTitle={`${safeJournal.name || product?.name || t("section.babyJournal.title")}`}/>
 
             <main className="baby-journal-public-layout">
                 <aside className="baby-journal-public-sidebar" aria-label={t("journal.sections")}>
@@ -111,7 +93,7 @@ export function BabyJournalPreview({
                     )}
                     <footer className="baby-journal-public-bar">
                         <span>{t("journal.privateFooter")}</span>
-                        {fromDashboard && <BackButton aria-label={t("public.back.content")} href={withPublicLanguageParam(`/show-product?product_id=${productId}`, language)}/>}
+                        {fromDashboard && <BackButton aria-label={t("public.back.content")} onClick={backToDashboard}/>}
                     </footer>
                 </section>
             </main>
@@ -119,12 +101,14 @@ export function BabyJournalPreview({
     );
 }
 
-function PublicState({title, message}: {title: string; message: string}) {
+function PublicState({title, message, onRetry, retrying}: {title: string; message: string; onRetry: () => void; retrying: boolean}) {
+    const {t} = usePublicLanguage();
     return (
         <div className="baby-journal-public-state" role="status" aria-live="polite">
             <LockRoundedIcon/>
             <h1>{title}</h1>
             <p>{message}</p>
+            <AppButton onClick={onRetry} disabled={retrying}>{t("public.retry")}</AppButton>
         </div>
     );
 }

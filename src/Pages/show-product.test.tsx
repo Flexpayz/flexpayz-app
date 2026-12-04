@@ -264,3 +264,87 @@ it.each([Preview.UPLOAD_FILE, Preview.UPLOAD_SONGS, Preview.UPLOAD_VIDEO])('gate
     expect(getMetadata).toHaveBeenCalledTimes(reads);
     if (section === Preview.UPLOAD_VIDEO) expect(video).toHaveBeenCalledTimes(1);
 });
+
+it.each([Preview.BABY_JOURNAL, Preview.ADULT_JOURNAL])('gates journal reads and caches dashboard navigation for %s', async section => {
+    const journalPath = section === Preview.BABY_JOURNAL ? 'baby_journals/p1' : 'adult_journals/p1';
+    mockedGetDoc.mockImplementation(async (reference: any) => snap(reference.path === journalPath ? {name: 'Public journal'} : {
+        ...publicProduct, visibleSections: [Preview.BUSINESS_CARD, section], publicPagePasswordActivated: true, publicPagePassword: 'secret',
+    }) as any);
+    renderPublicPage(`/show-product?product_id=p1&section=${section}&from=dashboard`);
+    await screen.findByLabelText('Password');
+    expect(mockedGetDoc).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('Password'), {target: {value: 'secret'}});
+    await screen.findAllByText('Public journal');
+    fireEvent.click(screen.getAllByRole('button', {name: 'Back to content dashboard'})[0]);
+    await screen.findByText('Choose what you want to open.');
+    fireEvent.click(screen.getByRole('link', {name: section === Preview.BABY_JOURNAL ? /Baby Journal/ : /Adult Journal/}));
+    await screen.findAllByText('Public journal');
+    expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+    expect(mockedGetDoc).toHaveBeenCalledTimes(2);
+});
+
+describe('public custom link queries', () => {
+    function redirectTimers() {
+        const timer = window.setTimeout as unknown as jest.Mock;
+        return timer.mock.calls.flatMap((call, index) => call[1] === 900 ? [timer.mock.results[index].value] : []);
+    }
+    async function refreshLink() {
+        jest.setSystemTime(Date.now() + 31_000);
+        await act(async () => {focusManager.setFocused(false); focusManager.setFocused(true);});
+    }
+    beforeEach(() => {
+        jest.useFakeTimers();
+        jest.spyOn(window, 'setTimeout');
+        jest.spyOn(window, 'clearTimeout');
+    });
+    afterEach(() => {jest.useRealTimers();});
+    it('gates redirects and reuses the query and unlock across dashboard navigation', async () => {
+        mockedGetDoc.mockResolvedValue(snap({...publicProduct, visibleSections: [Preview.BUSINESS_CARD, Preview.CUSTOM_LINK],
+            customLink: 'https://destination.example', publicPagePasswordActivated: true, publicPagePassword: 'secret'}) as any);
+        renderPublicPage(`/show-product?product_id=p1&section=${Preview.CUSTOM_LINK}&from=dashboard`);
+        await screen.findByLabelText('Password');
+        expect(redirectTimers()).toHaveLength(0);
+        fireEvent.change(screen.getByLabelText('Password'), {target: {value: 'secret'}});
+        await screen.findByRole('button', {name: /Open.*now/});
+        expect(redirectTimers()).toHaveLength(1);
+        fireEvent.click(screen.getByRole('button', {name: 'Back to content dashboard'}));
+        await screen.findByText('Choose what you want to open.');
+        expect(window.clearTimeout).toHaveBeenCalledWith(redirectTimers()[0]);
+        fireEvent.click(screen.getByRole('link', {name: /Custom Link/}));
+        await screen.findByRole('button', {name: /Open.*now/});
+        expect(mockedGetDoc).toHaveBeenCalledTimes(1);
+        expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
+        expect(redirectTimers()).toHaveLength(2);
+    });
+    it('refreshes destinations on focus without restarting an unchanged redirect', async () => {
+        const product = {...publicProduct, visibleSections: [Preview.CUSTOM_LINK], customLink: 'https://first.example'};
+        mockedGetDoc.mockResolvedValue(snap(product) as any);
+        renderPublicPage('/show-product?product_id=p1');
+        await screen.findByRole('heading', {name: 'first.example'});
+        await refreshLink();
+        await waitFor(() => expect(mockedGetDoc).toHaveBeenCalledTimes(2));
+        expect(redirectTimers()).toHaveLength(1);
+        mockedGetDoc.mockResolvedValue(snap({...product, customLink: 'https://second.example'}) as any);
+        await refreshLink();
+        await screen.findByRole('heading', {name: 'second.example'});
+        expect(window.clearTimeout).toHaveBeenCalledWith(redirectTimers()[0]);
+        expect(redirectTimers()).toHaveLength(2);
+        mockedGetDoc.mockRejectedValue({code: 'permission-denied'});
+        await refreshLink();
+        await screen.findByRole('button', {name: 'Retry'});
+        expect(screen.queryByRole('button', {name: /Open.*now/})).not.toBeInTheDocument();
+        expect(window.clearTimeout).toHaveBeenCalledWith(redirectTimers()[1]);
+    });
+    it('refetches invalid links with translated retry and opens a corrected destination', async () => {
+        const product = {...publicProduct, visibleSections: [Preview.CUSTOM_LINK], customLink: 'javascript:alert(1)'};
+        mockedGetDoc.mockResolvedValue(snap(product) as any);
+        renderPublicPage('/show-product?product_id=p1&lang=fr');
+        await screen.findByRole('heading', {name: 'Impossible d’ouvrir ce lien'});
+        expect(redirectTimers()).toHaveLength(0);
+        mockedGetDoc.mockResolvedValue(snap({...product, customLink: 'https://corrected.example'}) as any);
+        fireEvent.click(screen.getByRole('button', {name: /Réessayer/}));
+        await screen.findByRole('heading', {name: 'corrected.example'});
+        expect(mockedGetDoc).toHaveBeenCalledTimes(2);
+        expect(redirectTimers()).toHaveLength(1);
+    });
+});
