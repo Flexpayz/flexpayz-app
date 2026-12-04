@@ -1,3 +1,5 @@
+import {useQuery, useQueryClient} from '@tanstack/react-query';
+import {businessCardImageOptions, businessCardImageKey, cacheBusinessCardImage} from '../query/businessCardImages';
 import {useManagedProduct, useUpdateManagedProduct} from "../query/devices";
 import {useBusinessCardDraft} from "../query/useBusinessCardDraft";
 import {Link} from "react-router-dom";
@@ -6,7 +8,7 @@ import {Alert, Box, CircularProgress, TextField} from "@mui/material";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import DescriptionRoundedIcon from "@mui/icons-material/DescriptionRounded";
-import {getDownloadURL, ref, uploadBytes} from "firebase/storage";
+import {ref, uploadBytes} from "firebase/storage";
 import {useLocation, useNavigate} from "react-router";
 import {storage} from "../App";
 import {
@@ -20,7 +22,6 @@ import {ManageProductContext} from "../contexts";
 import {PageShell, FlexPayzLogo, AppButton, BackButton, LoadingPanel} from "./design-system";
 import {Asset, DB_STORAGE} from "./baby-journal-settings";
 import {ImageAssetUpload} from "./image-asset-upload";
-import {getProductIdFromURL} from "../utils";
 import {useSaveBusinessCardData} from "../useProductData";
 import FacebookIcon from "../assets/social/facebook.svg?react";
 import InstagramIcon from "../assets/social/instagram.svg?react";
@@ -95,17 +96,20 @@ function BusinessCardDraftProvider({product, children}: {product: Product; child
 
 export function BusinessSettings() {
     const navigate = useNavigate();
-    const productId = getProductIdFromURL();
+    const {search} = useLocation();
+    const productId = new URLSearchParams(search).get('product_id') || '';
     const {productState, setProductState} = useContext(ManageProductContext);
     const acknowledgeSaved = useContext(BusinessCardDraftSaveContext);
     const saveBusinessCardData = useSaveBusinessCardData();
     const {mutateAsync: saveProduct} = useUpdateManagedProduct();
-    const [profileImageURL, setProfileImageURL] = useState("");
-    const [logoImageURL, setLogoImageURL] = useState(productState.logo || "");
+    const client = useQueryClient();
+    const profileImage = useQuery(businessCardImageOptions(productId, 'profile'));
+    const logoImage = useQuery(businessCardImageOptions(productId, 'logo'));
+    const profileImageURL = profileImage.data || '';
+    const logoImageURL = logoImage.data ?? productState.logo ?? '';
     const [saveState, setSaveState] = useState<SaveState>("idle");
     const [saveMessage, setSaveMessage] = useState("Autosave on");
     const [errors, setErrors] = useState<Record<string, string>>({});
-    const [logoUploadState, setLogoUploadState] = useState<UploadState>(productState.logo ? "ready" : "idle");
     const [cvUploadState, setCvUploadState] = useState<UploadState>(productState.cv ? "ready" : "idle");
     const [showOptional, setShowOptional] = useState({
         email2: Boolean(productState.email2),
@@ -117,27 +121,11 @@ export function BusinessSettings() {
     const autosaveTimer = useRef<number | undefined>();
     const saving = useRef(false);
     const editRevision = useRef(0);
-    const profileImageRevision = useRef(0);
-    const logoImageRevision = useRef(0);
-
     useEffect(() => {
-        if (!productId) return;
-        let active = true;
-        const initialProfileRevision = profileImageRevision.current;
-        const initialLogoRevision = logoImageRevision.current;
-        const imageRef = ref(storage, `images/${productId}`);
-        getDownloadURL(imageRef).then((url) => {
-            if (active && profileImageRevision.current === initialProfileRevision) setProfileImageURL(url);
-        }).catch(() => undefined);
-        const logoRef = ref(storage, `images/logo-${productId}`);
-        getDownloadURL(logoRef).then((url) => {
-            if (!active || logoImageRevision.current !== initialLogoRevision) return;
-            setLogoImageURL(url);
-            setProductState((prev: Product) => ({...prev, logo: url}));
-            setLogoUploadState("ready");
-        }).catch(() => undefined);
-        return () => {active = false;};
-    }, [productId, setProductState]);
+        // Read the current cache: an upload callback may precede the query observer render.
+        const url = client.getQueryData<string>(businessCardImageKey(productId, 'logo'));
+        if (url !== undefined) setProductState((previous: Product) => previous.logo === url ? previous : {...previous, logo: url});
+    }, [client, productId, logoImage.data, setProductState]);
 
     const completion = useMemo(
         () => calculateBusinessCardCompletion(productState, Boolean(profileImageURL)),
@@ -167,18 +155,14 @@ export function BusinessSettings() {
     );
 
     const updateProfileImage = useCallback((assets: Asset[]) => {
-        profileImageRevision.current += 1;
-        const nextImage = assets[0]?.url || "";
-        setProfileImageURL(nextImage);
-    }, []);
+        cacheBusinessCardImage(client, productId, 'profile', assets[0]?.url || '');
+    }, [client, productId]);
 
     const updateCompanyLogo = useCallback((assets: Asset[]) => {
-        logoImageRevision.current += 1;
-        const nextLogo = assets[0]?.url || "";
-        setLogoImageURL(nextLogo);
-        setLogoUploadState(nextLogo ? "ready" : "idle");
-        updateField("logo", nextLogo);
-    }, [updateField]);
+        const nextLogo = assets[0]?.url || '';
+        cacheBusinessCardImage(client, productId, 'logo', nextLogo);
+        updateField('logo', nextLogo);
+    }, [client, productId, updateField]);
 
     useEffect(() => {
         if (saveState !== "dirty" || saving.current || cvUploadState === "uploading" || Object.keys(validation).length > 0 || !productId) return;
@@ -309,6 +293,7 @@ export function BusinessSettings() {
                             <div className="business-profile-grid">
                                 <div className="business-photo-card">
                                     <strong>Profile photo</strong>
+                                    {profileImage.isError && <Alert severity="error">Could not load the profile photo. <AppButton type="button" onClick={() => void profileImage.refetch()}>Retry photo</AppButton></Alert>}
                                     <ImageAssetUpload
                                         value={profileImageAssets}
                                         onChange={updateProfileImage}
@@ -354,7 +339,8 @@ export function BusinessSettings() {
                         <EditorSection number="03" eyebrow="COMPANY" title="Professional context">
                             <div className="business-company-grid">
                                 <div className="business-upload-tile business-upload-tile-square">
-                                    <strong>{logoUploadState === "failed" ? "Logo upload failed" : "Company logo"}</strong>
+                                    <strong>Company logo</strong>
+                                    {logoImage.isError && <Alert severity="error">Could not load the company logo. <AppButton type="button" onClick={() => void logoImage.refetch()}>Retry logo</AppButton></Alert>}
                                     <ImageAssetUpload
                                         value={logoImageAssets}
                                         onChange={updateCompanyLogo}

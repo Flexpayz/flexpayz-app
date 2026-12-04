@@ -225,3 +225,9 @@ Admin product creation still uses full `isProductShape` validation. Public reads
 - Confirmation still rereads the product through the typed repository, rejects missing/already-activated products, then writes `activated: true` and adds the product to the user's existing array. Only completion of both writes publishes success and patches the product/device-list caches through the existing activation cache helper.
 - The wizard uses mutation pending states with synchronous duplicate-submit guards, ignores results after unmount, and prevents changing confirmation targets during activation. Errors retain explicit recovery actions.
 - No collections, schemas, fields, ownership rules or write ordering change. The two existing writes remain non-atomic: a membership failure after the product write can leave partial activation and requires the existing recovery/support path; this migration does not introduce rollback or ownership changes.
+
+## Business Card editor image query migration
+
+- Profile and logo Storage URL lookups now use product/image-keyed queries in the existing authenticated device client. Fresh URLs are reused across editor navigation; stale queries refresh on focus/reconnection. Missing objects resolve to an empty URL, while other failures retain cached URLs and expose explicit image Retry actions.
+- Successful image upload/removal callbacks cancel older URL reads and publish the resulting URL/absence to the same cache. The existing uploader, cropper, Storage paths and upload/delete operations remain unchanged. URL caching does not replace browser image-byte caching.
+- Manual vCard generation uses the same logo query via `fetchQuery`, reusing fresh values and fetching stale ones. Public image queries remain isolated. No Firestore collection, field, schema, rules or write contract changes; new editor-only copy is English and needs no public translations.

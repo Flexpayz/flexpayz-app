@@ -1,3 +1,6 @@
+import {useQueryClient} from '@tanstack/react-query';
+import {useLocation} from 'react-router';
+import {businessCardImageOptions} from './query/businessCardImages';
 import {useUpdateManagedProduct} from "./query/devices";
 import VCard from "vcard-creator";
 import {createBusinessCardSaveTrace} from "./business-card-save-diagnostics";
@@ -147,9 +150,11 @@ export function useSaveProductData () {
 }
 
 export function useSaveBusinessCardData() {
+    const client = useQueryClient();
+    const {search} = useLocation();
     const {mutateAsync: saveProduct} = useUpdateManagedProduct();
     const {productState} = useContext(ManageProductContext);
-    const productId = getProductIdFromURL();
+    const productId = new URLSearchParams(search).get('product_id') || '';
 
     return async () => {
         if (!productId) return;
@@ -158,16 +163,7 @@ export function useSaveBusinessCardData() {
         const trace = createBusinessCardSaveTrace("manual", productId, payload);
         await trace.run("firestore-update", () => saveProduct({id: productId, changes: payload}));
 
-        const logoURL = await trace.run("logo-lookup", async () => {
-            const logoRef = ref(storage, `images/logo-${productId}`);
-            try {
-                return await getDownloadURL(logoRef);
-            } catch (error: any) {
-                // A card without a company logo is valid.
-                if (error?.code === 'storage/object-not-found') return '';
-                throw error;
-            }
-        });
+        const logoURL = await trace.run("logo-lookup", () => client.fetchQuery(businessCardImageOptions(productId, 'logo')));
 
         const file = await trace.run("vcard-build", () => {
             const blob = new Blob([buildBusinessVCard(productState, logoURL)], {type: "text/vcard"});
