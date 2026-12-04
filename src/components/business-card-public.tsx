@@ -8,8 +8,9 @@ import MailRoundedIcon from "@mui/icons-material/MailRounded";
 import PhoneRoundedIcon from "@mui/icons-material/PhoneRounded";
 import PlaceRoundedIcon from "@mui/icons-material/PlaceRounded";
 import PublicRoundedIcon from "@mui/icons-material/PublicRounded";
-import {getDownloadURL, ref} from "firebase/storage";
-import {storage} from "../App";
+import {useQueryClient, useMutation} from "@tanstack/react-query";
+import {useNavigate} from "react-router";
+import {publicAssetOptions} from "../query/publicProduct";
 import {
     downloadGeneratedVCard,
     formatAddress,
@@ -25,7 +26,7 @@ import {
 import {Product} from "../control-state";
 import {AppButton} from "./design-system";
 import {PublicPageHeader} from "./public-page-header";
-import {TranslatePublicCopy, usePublicLanguage} from "../public-i18n";
+import {TranslatePublicCopy, usePublicLanguage, withPublicLanguageParam} from "../public-i18n";
 import FacebookIcon from "../assets/social/facebook.svg?react";
 import InstagramIcon from "../assets/social/instagram.svg?react";
 import TikTokIcon from "../assets/social/tiktok.svg?react";
@@ -54,7 +55,10 @@ type ShareStatus = "idle" | "sending" | "sent" | "failed";
 
 export function BusinessCardPublicPage({product, productId, profileImageURL, logoImageURL, onDownloadCV, fromDashboard = false}: BusinessCardPublicPageProps) {
     const normalized = normalizeBusinessCardProduct(product);
-    const {t} = usePublicLanguage();
+    const {t, language} = usePublicLanguage();
+    const navigate = useNavigate();
+    const client = useQueryClient();
+    const shareContact = useMutation({mutationFn: (input: Parameters<typeof addSharedContact>[1]) => addSharedContact(productId, input)});
     const [contactSheetOpen, setContactSheetOpen] = useState(false);
     const [shareDetailsOpen, setShareDetailsOpen] = useState(false);
     const [pageShareMessage, setPageShareMessage] = useState("");
@@ -83,8 +87,8 @@ export function BusinessCardPublicPage({product, productId, profileImageURL, log
         }
 
         try {
-            const documentRef = ref(storage, `documents/${productId}/vCard`);
-            const url = await getDownloadURL(documentRef);
+            const url = await client.fetchQuery(publicAssetOptions(productId, "vCard"));
+            if (!url) throw new Error("vCard unavailable");
             const response = await fetch(url);
             if (!response.ok) throw new Error("vCard unavailable");
             const blob = await response.blob();
@@ -108,11 +112,11 @@ export function BusinessCardPublicPage({product, productId, profileImageURL, log
         if (shareForm.phone.trim() && shareForm.phone.replace(/[^\d+]/g, "").length < 6) nextErrors.phone = t("business.error.phone");
         if (!shareForm.consent) nextErrors.consent = t("business.error.consent");
         setShareErrors(nextErrors);
-        if (Object.keys(nextErrors).length > 0 || !productId) return;
+        if (Object.keys(nextErrors).length > 0 || !productId || shareContact.isPending) return;
 
         setShareStatus("sending");
         try {
-            await addSharedContact(productId, {
+            await shareContact.mutateAsync({
                 name: shareForm.name.trim(),
                 ...(shareForm.company.trim() ? {company: shareForm.company.trim()} : {}),
                 email: shareForm.email.trim(),
@@ -137,7 +141,7 @@ export function BusinessCardPublicPage({product, productId, profileImageURL, log
     return (
         <main className="business-public-page">
             <div className="business-public-shell">
-                <PublicPageHeader productId={productId} fromDashboard={fromDashboard} shareTitle={`${publicName} - FlexPayz Business Card`} onShareMessage={setPageShareMessage}/>
+                <PublicPageHeader productId={productId} fromDashboard={fromDashboard} onBackToDashboard={() => navigate(withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language))} shareTitle={`${publicName} - FlexPayz Business Card`} onShareMessage={setPageShareMessage}/>
                 {pageShareMessage && <p className="business-public-live" role="status">{pageShareMessage}</p>}
 
                 <section className="business-public-hero">

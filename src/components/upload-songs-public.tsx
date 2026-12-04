@@ -1,13 +1,14 @@
 import {CSSProperties, useCallback, useEffect, useMemo, useRef, useState} from "react";
-import {CircularProgress} from "@mui/material";
+import {Alert, CircularProgress} from "@mui/material";
 import MusicNoteRoundedIcon from "@mui/icons-material/MusicNoteRounded";
 import PauseRoundedIcon from "@mui/icons-material/PauseRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import SkipNextRoundedIcon from "@mui/icons-material/SkipNextRounded";
 import SkipPreviousRoundedIcon from "@mui/icons-material/SkipPreviousRounded";
 import VolumeUpRoundedIcon from "@mui/icons-material/VolumeUpRounded";
-import {getDownloadURL, getMetadata, ref} from "firebase/storage";
-import {storage} from "../App";
+import {useQueries} from "@tanstack/react-query";
+import {useNavigate} from "react-router";
+import {publicSongOptions} from "../query/publicMedia";
 import {Product} from "../control-state";
 import {
     UPLOAD_SONG_SLOTS,
@@ -15,63 +16,21 @@ import {
     UploadSongPublicTrack,
     UploadSongSlotId,
     getReadyUploadSongTracks,
-    getUploadSongStoragePath,
 } from "../upload-songs";
-import {LoadingPanel} from "./design-system";
+import {AppButton, LoadingPanel} from "./design-system";
 import {PublicPageHeader} from "./public-page-header";
-import {TranslatePublicCopy, usePublicLanguage} from "../public-i18n";
+import {TranslatePublicCopy, usePublicLanguage, withPublicLanguageParam} from "../public-i18n";
 
 type MetadataBySlot = Record<UploadSongSlotId, UploadSongMetadataState>;
-type LoadState = "loading" | "ready" | "error";
-
-const emptyMetadata: MetadataBySlot = {
-    song1: {exists: false},
-    song2: {exists: false},
-    song3: {exists: false},
-};
-
 export function UploadSongsPublicPage({product, productId, fromDashboard = false}: {product: Product; productId: string; fromDashboard?: boolean}) {
-    const [metadataBySlot, setMetadataBySlot] = useState<MetadataBySlot>(emptyMetadata);
-    const [trackUrls, setTrackUrls] = useState<Record<UploadSongSlotId, string>>({song1: "", song2: "", song3: ""});
-    const [loadState, setLoadState] = useState<LoadState>("loading");
+    const queries = useQueries({queries: UPLOAD_SONG_SLOTS.map((slot) => publicSongOptions(productId, slot))});
+    const metadataBySlot = Object.fromEntries(UPLOAD_SONG_SLOTS.map((slot, index) => [slot.id, queries[index].data?.metadata || {exists: false}])) as MetadataBySlot;
+    const trackUrls = Object.fromEntries(UPLOAD_SONG_SLOTS.map((slot, index) => [slot.id, queries[index].data?.url || '']));
+    const loading = queries.some((query) => query.isPending);
+    const hasError = queries.some((query) => query.isError);
+    const navigate = useNavigate();
     const [pageShareMessage, setPageShareMessage] = useState("");
-    const {t} = usePublicLanguage();
-
-    useEffect(() => {
-        let active = true;
-
-        async function loadTracks() {
-            if (!productId) {
-                setLoadState("error");
-                return;
-            }
-
-            const entries = await Promise.all(
-                UPLOAD_SONG_SLOTS.map(async (slot) => {
-                    try {
-                        const storageRef = ref(storage, getUploadSongStoragePath(productId, slot));
-                        const [metadata, url] = await Promise.all([getMetadata(storageRef), getDownloadURL(storageRef)]);
-                        return [slot.id, {metadata: {exists: true, metadata}, url}] as const;
-                    } catch (error: any) {
-                        return [slot.id, {metadata: {exists: false, error: error?.code === "storage/object-not-found" ? "missing" : "unavailable"} as UploadSongMetadataState, url: ""}] as const;
-                    }
-                }),
-            );
-
-            if (!active) return;
-            setMetadataBySlot(entries.reduce<MetadataBySlot>((state, [slotId, value]) => ({...state, [slotId]: value.metadata}), emptyMetadata));
-            setTrackUrls(entries.reduce<Record<UploadSongSlotId, string>>((state, [slotId, value]) => ({...state, [slotId]: value.url}), {song1: "", song2: "", song3: ""}));
-            setLoadState("ready");
-        }
-
-        loadTracks().catch(() => {
-            if (active) setLoadState("error");
-        });
-
-        return () => {
-            active = false;
-        };
-    }, [productId]);
+    const {language, t} = usePublicLanguage();
 
     const tracks = useMemo(() => (
         getReadyUploadSongTracks(product, productId, metadataBySlot)
@@ -82,12 +41,13 @@ export function UploadSongsPublicPage({product, productId, fromDashboard = false
     return (
         <section className="upload-songs-public-page" aria-label={t("songs.aria")}>
             <div className="upload-files-public-circles" aria-hidden="true"><span/><span/></div>
-            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} shareTitle={t("songs.shareTitle", {name: product.name || "FlexPayz"})} onShareMessage={setPageShareMessage}/>
+            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} onBackToDashboard={() => navigate(withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language))} shareTitle={t("songs.shareTitle", {name: product.name || "FlexPayz"})} onShareMessage={setPageShareMessage}/>
 
             <main className="upload-songs-public-main">
-                {loadState === "loading" ? (
+                {hasError && <Alert severity="error">{t("public.media.refreshFailed")} <AppButton onClick={() => queries.forEach((query) => {void query.refetch();})}>{t("public.retry")}</AppButton></Alert>}
+                {loading && !tracks.length ? (
                     <LoadingPanel text={t("songs.loading")}/>
-                ) : loadState === "error" ? (
+                ) : hasError && !tracks.length ? (
                     <UploadSongsPublicState title={t("songs.error.title")} message={t("songs.error.message")}/>
                 ) : tracks.length === 0 ? (
                     <UploadSongsPublicState title={t("songs.empty.title")} message={t("songs.empty.message")}/>
@@ -105,7 +65,8 @@ export function UploadSongsPublicPage({product, productId, fromDashboard = false
 
 function UploadSongsPlayer({product, tracks, t}: {product: Product; tracks: UploadSongPublicTrack[]; t: TranslatePublicCopy}) {
     const audioRef = useRef<HTMLAudioElement | null>(null);
-    const [activeIndex, setActiveIndex] = useState(0);
+    const [activeSlot, setActiveSlot] = useState(tracks[0].slot.id);
+    const activeIndex = Math.max(0, tracks.findIndex((track) => track.slot.id === activeSlot));
     const [isPlaying, setIsPlaying] = useState(false);
     const [isBuffering, setIsBuffering] = useState(false);
     const [playbackError, setPlaybackError] = useState("");
@@ -115,11 +76,14 @@ function UploadSongsPlayer({product, tracks, t}: {product: Product; tracks: Uplo
     const activeTrack = tracks[activeIndex];
 
     useEffect(() => {
+        setActiveSlot(activeTrack.slot.id);
+        setDuration(0);
+        setIsBuffering(false);
         setIsPlaying(false);
         setPlaybackError("");
         setCurrentTime(0);
         audioRef.current?.load();
-    }, [activeIndex]);
+    }, [activeTrack.slot.id, activeTrack.src]);
 
     const playTrack = useCallback(async () => {
         if (!audioRef.current) return;
@@ -144,13 +108,13 @@ function UploadSongsPlayer({product, tracks, t}: {product: Product; tracks: Uplo
     };
 
     const selectTrack = (index: number) => {
-        setActiveIndex(index);
+        setActiveSlot(tracks[index].slot.id);
     };
 
     const playRelative = async (direction: 1 | -1) => {
         const nextIndex = activeIndex + direction;
         if (nextIndex < 0 || nextIndex >= tracks.length) return;
-        setActiveIndex(nextIndex);
+        setActiveSlot(tracks[nextIndex].slot.id);
         window.setTimeout(() => {
             audioRef.current?.play().catch(() => setPlaybackError(t("songs.continueError")));
         }, 0);
@@ -205,7 +169,7 @@ function UploadSongsPlayer({product, tracks, t}: {product: Product; tracks: Uplo
                         onPause={() => setIsPlaying(false)}
                         onEnded={() => {
                             setIsPlaying(false);
-                            if (activeIndex < tracks.length - 1) setActiveIndex((index) => index + 1);
+                            if (activeIndex < tracks.length - 1) setActiveSlot(tracks[activeIndex + 1].slot.id);
                         }}
                         onError={() => {
                             setPlaybackError(t("songs.playbackError", {title: activeTrack.title}));

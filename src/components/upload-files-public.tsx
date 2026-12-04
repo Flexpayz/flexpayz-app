@@ -1,11 +1,13 @@
-import {useEffect, useMemo, useState} from "react";
+import {useMemo, useState} from "react";
 import ContentCopyRoundedIcon from "@mui/icons-material/ContentCopyRounded";
 import DescriptionRoundedIcon from "@mui/icons-material/DescriptionRounded";
 import DownloadRoundedIcon from "@mui/icons-material/DownloadRounded";
 import IosShareRoundedIcon from "@mui/icons-material/IosShareRounded";
 import CircularProgress from "@mui/material/CircularProgress";
-import {getMetadata, ref} from "firebase/storage";
-import {storage} from "../App";
+import {useQueries} from "@tanstack/react-query";
+import {Alert} from "@mui/material";
+import {useNavigate} from "react-router";
+import {publicDocumentOptions} from "../query/publicMedia";
 import {Product} from "../control-state";
 import {downloadPublicDocument, sharePublicDocument} from "../public-documents";
 import {
@@ -14,56 +16,23 @@ import {
     UploadFilePublicDocument,
     UploadFileSlotId,
     getReadyUploadFileDocuments,
-    getUploadFileStoragePath,
 } from "../upload-files";
-import {LoadingPanel} from "./design-system";
+import {AppButton, LoadingPanel} from "./design-system";
 import {PublicPageHeader} from "./public-page-header";
-import {TranslatePublicCopy, usePublicLanguage} from "../public-i18n";
+import {TranslatePublicCopy, usePublicLanguage, withPublicLanguageParam} from "../public-i18n";
 
 type MetadataBySlot = Record<UploadFileSlotId, UploadFileMetadataState>;
 type DocumentActionStatus = Record<string, string>;
 
-const emptyMetadata: MetadataBySlot = {
-    file1: {exists: false},
-    file2: {exists: false},
-    file3: {exists: false},
-};
-
 export function UploadFilesPublicPage({product, productId, fromDashboard = false}: {product: Product; productId: string; fromDashboard?: boolean}) {
-    const [metadataBySlot, setMetadataBySlot] = useState<MetadataBySlot>(emptyMetadata);
-    const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+    const queries = useQueries({queries: UPLOAD_FILE_SLOTS.map((slot) => publicDocumentOptions(productId, slot))});
+    const metadataBySlot = Object.fromEntries(UPLOAD_FILE_SLOTS.map((slot, index) => [slot.id, queries[index].data || {exists: false}])) as MetadataBySlot;
+    const loading = queries.some((query) => query.isPending);
+    const hasError = queries.some((query) => query.isError);
+    const navigate = useNavigate();
     const [actionStatus, setActionStatus] = useState<DocumentActionStatus>({});
     const [pageShareStatus, setPageShareStatus] = useState("");
-    const {t} = usePublicLanguage();
-
-    useEffect(() => {
-        let active = true;
-
-        async function loadMetadata() {
-            if (!productId) {
-                setStatus("error");
-                return;
-            }
-            const entries = await Promise.all(
-                UPLOAD_FILE_SLOTS.map(async (slot) => {
-                    try {
-                        const metadata = await getMetadata(ref(storage, getUploadFileStoragePath(productId, slot)));
-                        return [slot.id, {exists: true, metadata}] as const;
-                    } catch (error: any) {
-                        return [slot.id, {exists: false, error: error?.code === "storage/object-not-found" ? "missing" : "unavailable"}] as const;
-                    }
-                }),
-            );
-            if (!active) return;
-            setMetadataBySlot(entries.reduce<MetadataBySlot>((next, [slotId, metadata]) => ({...next, [slotId]: metadata}), emptyMetadata));
-            setStatus("ready");
-        }
-
-        loadMetadata();
-        return () => {
-            active = false;
-        };
-    }, [productId]);
+    const {language, t} = usePublicLanguage();
 
     const documents = useMemo(() => getReadyUploadFileDocuments(product, productId, metadataBySlot), [metadataBySlot, product, productId]);
 
@@ -86,7 +55,7 @@ export function UploadFilesPublicPage({product, productId, fromDashboard = false
     return (
         <div className="upload-files-public-page">
             <div className="upload-files-public-circles" aria-hidden="true"><span/><span/></div>
-            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} shareTitle={t("files.shareTitle", {name: product.name || "FlexPayz"})} onShareMessage={setPageShareStatus}/>
+            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} onBackToDashboard={() => navigate(withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language))} shareTitle={t("files.shareTitle", {name: product.name || "FlexPayz"})} onShareMessage={setPageShareStatus}/>
 
             <main className="upload-files-public-main">
                 <section className="upload-files-public-hero">
@@ -97,10 +66,10 @@ export function UploadFilesPublicPage({product, productId, fromDashboard = false
                 </section>
 
                 <section className="upload-files-public-panel" aria-label={t("files.panelLabel")}>
-                    {status === "loading" && <UploadFilesPublicSkeleton t={t}/>}
-                    {status === "error" && <UploadFilesPublicEmpty title={t("files.error.title")} text={t("files.error.message")}/>}
-                    {status === "ready" && documents.length === 0 && <UploadFilesPublicEmpty title={t("files.empty.title")} text={t("files.empty.message")}/>}
-                    {status === "ready" && documents.length > 0 && (
+                    {loading && !documents.length && <UploadFilesPublicSkeleton t={t}/>}
+                    {hasError && <Alert severity="error">{t("public.media.refreshFailed")} <AppButton onClick={() => queries.forEach((query) => {void query.refetch();})}>{t("public.retry")}</AppButton></Alert>}
+                    {!loading && !hasError && documents.length === 0 && <UploadFilesPublicEmpty title={t("files.empty.title")} text={t("files.empty.message")}/>}
+                    {documents.length > 0 && (
                         <ul className="upload-files-public-list">
                             {documents.map((document) => (
                                 <li key={document.slot.id}>

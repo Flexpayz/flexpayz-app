@@ -1,5 +1,8 @@
+import {useQuery} from "@tanstack/react-query";
+import {useNavigate} from "react-router";
+import {publicVideoOptions} from "../query/publicMedia";
 import {useMemo, useState} from "react";
-import {CircularProgress} from "@mui/material";
+import {Alert, CircularProgress} from "@mui/material";
 import ArrowOutwardRoundedIcon from "@mui/icons-material/ArrowOutwardRounded";
 import CheckRoundedIcon from "@mui/icons-material/CheckRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
@@ -7,7 +10,7 @@ import ReplayRoundedIcon from "@mui/icons-material/ReplayRounded";
 import WarningAmberRoundedIcon from "@mui/icons-material/WarningAmberRounded";
 import YouTube, {YouTubeEvent} from "react-youtube";
 import {Product} from "../control-state";
-import {BackButton} from "./design-system";
+import {AppButton, BackButton} from "./design-system";
 import {PublicPageHeader} from "./public-page-header";
 import {TranslatePublicCopy, usePublicLanguage, withPublicLanguageParam} from "../public-i18n";
 import {
@@ -28,13 +31,15 @@ type PlaybackState = "poster" | "loading" | "playing" | "ended" | "error";
 
 export function UploadVideoPublicPage({product, productId, fromDashboard = false}: UploadVideoPublicPageProps) {
     const parsed = useMemo(() => parseYouTubeUrl(product.youtubeLink || ""), [product.youtubeLink]);
-    const metadata = useMemo(() => parsed ? getFallbackYouTubeMetadata(parsed) : null, [parsed]);
+    const details = useQuery(publicVideoOptions(productId, parsed));
+    const metadata = details.data || (parsed ? getFallbackYouTubeMetadata(parsed) : null);
+    const navigate = useNavigate();
     const [pageShareMessage, setPageShareMessage] = useState("");
     const {language, t} = usePublicLanguage();
 
     const goBackToContent = () => {
         if (fromDashboard && productId) {
-            window.location.href = withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language);
+            navigate(withPublicLanguageParam(`/show-product?product_id=${encodeURIComponent(productId)}`, language));
             return;
         }
         window.history.back();
@@ -43,9 +48,10 @@ export function UploadVideoPublicPage({product, productId, fromDashboard = false
     return (
         <section className="upload-video-public-page" aria-label={t("video.aria")}>
             <div className="upload-files-public-circles" aria-hidden="true"><span/><span/></div>
-            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} shareTitle={t("video.shareTitle", {name: product.name || "FlexPayz"})} onShareMessage={setPageShareMessage}/>
+            <PublicPageHeader productId={productId} fromDashboard={fromDashboard} onBackToDashboard={goBackToContent} shareTitle={t("video.shareTitle", {name: product.name || "FlexPayz"})} onShareMessage={setPageShareMessage}/>
 
             <main className="upload-video-public-main">
+                {details.isError && <Alert severity="error">{t("public.video.detailsFailed")} <AppButton onClick={() => {void details.refetch();}}>{t("public.retry")}</AppButton></Alert>}
                 {!parsed || !metadata ? (
                     <VideoUnavailableState
                         title={t("video.unavailable.title")}
@@ -61,7 +67,7 @@ export function UploadVideoPublicPage({product, productId, fromDashboard = false
                             <h1>{t("video.title")}</h1>
                             <p>{t("video.description")}</p>
                         </section>
-                        <UploadVideoPlayer parsed={parsed} metadata={metadata} fromDashboard={fromDashboard} onBack={goBackToContent} t={t}/>
+                        <UploadVideoPlayer key={parsed.videoId} parsed={parsed} metadata={metadata} fromDashboard={fromDashboard} onBack={goBackToContent} t={t}/>
                     </>
                 )}
             </main>
